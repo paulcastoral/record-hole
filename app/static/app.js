@@ -640,16 +640,32 @@ async function openRecord(r, kind) {
   renderRecord();
   if (!r.tracklist || r.lean) { try { await fillRecord(r); renderRecord(); } catch {} }
 }
+// While a record pop-up is open, the player's controls live inside it (the video frame stays put:
+// moving an iframe restarts it, so the video shrinks to a corner picture-in-picture instead).
+function undockPlayer() {
+  const m = $("#pMain");
+  if (m && m.parentElement !== $("#player")) $("#player").prepend(m);
+  document.body.classList.remove("docked");
+}
+function dockPlayer() {
+  const slot = $("#recBody .pslot");
+  if (!slot || $("#player").classList.contains("hidden")) return undockPlayer();
+  slot.appendChild($("#pMain"));
+  document.body.classList.add("docked");
+}
 function renderRecord() {
+  undockPlayer();
   const { r, kind } = rec;
   if (r.new_artist === undefined && state.collCache) {
     const own = new Set(state.collCache.flatMap(x => (x.artist || "").split(", ").map(a => a.toLowerCase())));
     if (kind !== "collection") r.new_artist = !(r.artist || "").split(", ").some(a => own.has(a.toLowerCase()));
   }
   $("#recBody").innerHTML = rcardHTML(r, { sheet: true, kind, owned: kind === "collection" });
+  $(".sheetcard").insertAdjacentHTML("beforeend", `<div class="pslot"></div>`);
   $("#recClose").onclick = closeRecord;
+  dockPlayer();
 }
-function closeRecord() { $("#recModal").classList.add("hidden"); }
+function closeRecord() { undockPlayer(); $("#recModal").classList.add("hidden"); }
 $("#recModal").onclick = async e => {
   if (e.target.id === "recModal") return closeRecord();
   const b = e.target.closest("[data-act]"); if (!b || !rec) return;
@@ -1149,6 +1165,7 @@ const audio = () => $("#pAudio");
 
 async function renderPlayer() {
   const r = player.rec; let q = player.queue[player.i];
+  if (!$("#recModal").classList.contains("hidden") && !document.body.classList.contains("docked")) { $("#player").classList.remove("hidden"); dockPlayer(); }
   if (q && !q.id && !q.url && !q.failed) {
     $("#player").classList.remove("hidden");
     $("#pTitle").textContent = `${q.artist || r.artist} — ${q.track || q.title}`; $("#pTrack").textContent = "Finding the full track…";
@@ -1178,7 +1195,7 @@ async function renderPlayer() {
     const src = q.url || `/api/stream/${q.id}`;
     if (yt?.stopVideo) yt.stopVideo();
     player.mode = "audio";
-    $("#ytHost").classList.add("off");
+    $("#ytHost").classList.add("off"); $("#player").classList.add("audioonly");
     if (!audio().src.endsWith(src)) audio().src = src;
     if (player.resumeAt) { const t0 = player.resumeAt; player.resumeAt = 0; audio().addEventListener("loadedmetadata", () => { audio().currentTime = t0; }, { once: true }); }
     pitchForEntry(); applyPitch();
@@ -1186,7 +1203,7 @@ async function renderPlayer() {
     return;
   }
   player.mode = "yt";
-  $("#ytHost").classList.remove("off");
+  $("#ytHost").classList.remove("off"); $("#player").classList.remove("audioonly");
   if (await loadYT()) {
     if (!yt) {
       yt = new YT.Player("ytHost", { host: "https://www.youtube-nocookie.com", videoId: q.id,
@@ -1315,6 +1332,7 @@ $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target
 $("#pDetect").onclick = () => { const q = player.queue[player.i]; if (player.rec && q?.pos) openMeta(player.rec.id, q.pos); };
 
 $("#pClose").onclick = () => {
+  undockPlayer();
   $("#player").classList.add("hidden"); player.records = []; player.setMode = null;
   if (state.view === "sets" && state.set) renderSet();
   audio().pause(); if (yt?.stopVideo) yt.stopVideo();
@@ -1553,7 +1571,7 @@ document.addEventListener("click", async e => {
   e.preventDefault(); e.stopPropagation();
   const kind = l.dataset.ek; let id = Number(l.dataset.eid) || null; const name = l.dataset.en;
   if (!id && !name) return;
-  $$(".modal").forEach(m => m.classList.add("hidden"));
+  $$(".modal").forEach(m => m.classList.add("hidden")); undockPlayer();
   if (!id) {
     try { id = (await api(`/api/users/${state.uid}/resolve?kind=${kind}&name=${encodeURIComponent(name)}`)).id; }
     catch (err) { return alert(err.message); }

@@ -524,3 +524,18 @@ a.tag:hover { filter: brightness(1.25); outline: 1px solid currentColor; }
 #ytHost.off { display: none; }
 body.pitch-open { padding-bottom: 230px; }
 @media (max-width: 800px) { .pitch { grid-template-columns: 1fr; } }
+
+/* ---------- v13: player docks into the record pop-up ---------- */
+.player { flex-direction: row; align-items: center; }
+#pMain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pslot:empty { display: none; }
+.pslot #pMain { margin-top: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
+.pslot #pMain .prow img { width: 44px; height: 44px; }
+.pslot #pMain .pitch { grid-template-columns: 150px 1fr; }
+.pslot #pMain .pitch .pbtns { grid-column: 1 / -1; }
+.pslot #pClose { display: none; }
+/* while docked, the bottom bar keeps only the video, shrunk to a corner picture-in-picture */
+body.docked #player { left: auto; right: 16px; bottom: 16px; width: auto; height: auto; padding: 6px; border: 1px solid var(--line); border-radius: 10px; z-index: 45; }
+body.docked #player .pmedia iframe, body.docked #player #ytHost { width: 192px; height: 108px; }
+body.docked #player.audioonly { display: none; }
+body.docked { padding-bottom: 0; }

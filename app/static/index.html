@@ -267,12 +267,12 @@
 
 <!-- player -->
 <div id="player" class="player hidden">
+ <div id="pMain">
   <div class="prow">
     <img id="pThumb" alt="">
     <div class="pinfo"><b id="pTitle"></b><span id="pSub"></span><span id="pTrack" class="mono"></span></div>
     <div class="pctl"><button id="pPrev" class="ghost" title="Previous">⏮</button><button id="pPlay" class="pp" title="Play/pause">❚❚</button><button id="pNext" class="ghost" title="Next">⏭</button>
       <button id="pPitchBtn" class="ghost" title="Pitch / tempo control">±</button></div>
-    <div id="pMedia" class="pmedia"><div id="ytHost"></div><audio id="pAudio"></audio></div>
     <button id="pClose" class="ghost" title="Close">✕</button>
   </div>
   <div id="pitchPanel" class="pitch hidden">
@@ -289,6 +289,8 @@
     <div id="pNote" class="hint pnote"></div>
   </div>
   <div class="pbar"><span id="pCur" class="mono">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0"><span id="pDur" class="mono">0:00</span></div>
+ </div>
+ <div id="pMedia" class="pmedia"><div id="ytHost"></div><audio id="pAudio"></audio></div>
 </div>
 </div>
 
