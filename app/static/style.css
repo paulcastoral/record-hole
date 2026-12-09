@@ -539,3 +539,14 @@ body.docked #player { left: auto; right: 16px; bottom: 16px; width: auto; height
 body.docked #player .pmedia iframe, body.docked #player #ytHost { width: 192px; height: 108px; }
 body.docked #player.audioonly { display: none; }
 body.docked { padding-bottom: 0; }
+
+/* ---------- v14: YouTube needs a >= 200x200 viewport or it stops playback ---------- */
+#pMedia { position: fixed; right: 16px; bottom: 112px; width: 368px; height: 207px; z-index: 46; box-sizing: content-box;
+  border-radius: 10px; overflow: hidden; background: #000; border: 0; outline: 1px solid var(--line); box-shadow: 0 10px 30px #0008; }
+#pMedia iframe, #pMedia #ytHost { width: 100% !important; height: 100% !important; border: 0; border-radius: 0; }
+#player.audioonly #pMedia { display: none; }
+body.pitch-open #pMedia { bottom: 236px; }
+body.docked #pMedia { bottom: 16px; }
+body.docked #player { left: auto; right: 0; bottom: 0; width: 0; height: 0; padding: 0; border: 0; overflow: visible; background: transparent; }
+body.docked #player .pmedia iframe, body.docked #player #ytHost { width: 100% !important; height: 100% !important; }
+@media (max-width: 720px) { #pMedia { right: 8px; } }
