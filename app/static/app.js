@@ -112,8 +112,32 @@ $("#saveUser").onclick = async () => {
 };
 
 // ---------------------------------------------------------------- views
+// ---------------------------------------------------------------- navigation history
+// Browser Back / swipe-back steps through views, searches and artist/label pages, restoring scroll.
+const nav = { restoring: false };
+function navKey(st) { return JSON.stringify([st.view, st.kind, st.id, st.q, st.t]); }
+function navPush(st) {
+  if (nav.restoring) return;
+  const cur = history.state;
+  if (cur && navKey(cur) === navKey(st)) return;
+  if (cur) history.replaceState({ ...cur, scroll: window.scrollY }, "");
+  history.pushState(st, "", "#" + [st.view, st.kind, st.id, st.q && encodeURIComponent(st.q)].filter(Boolean).join("/"));
+}
+window.addEventListener("popstate", async e => {
+  const st = e.state; if (!st || !state.uid) return;
+  nav.restoring = true;
+  $$(".modal").forEach(m => m.classList.add("hidden")); undockPlayer();
+  try {
+    if (st.view === "entity") await openEntity(st.kind, st.id);
+    else if (st.view === "search" && st.q) { $("#sQ").value = st.q; srch.t = st.t || "release"; $$("#sTabs button").forEach(x => x.classList.toggle("on", x.dataset.t === srch.t)); show("search"); await runSearch(); }
+    else show(st.view);
+  } finally { nav.restoring = false; }
+  requestAnimationFrame(() => window.scrollTo(0, st.scroll || 0));
+});
+
 function show(view) {
   state.view = view;
+  if (view !== "search" && view !== "setup") navPush({ view });
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== `view-${view}`));
   $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
   if (view === "library") loadLibrary();
@@ -1366,6 +1390,15 @@ $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; a
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
 $("#pDetect").onclick = () => { const q = player.queue[player.i]; if (player.rec && q?.pos) openMeta(player.rec.id, q.pos); };
 
+function openPlayingRecord() {
+  const r = player.rec; if (!r) return;
+  if (rec && rec.r.id === r.id && !$("#recModal").classList.contains("hidden")) return;
+  const kind = state.collCache?.some(x => x.id === r.id) ? "collection" : state.wants.has(r.id) ? "want" : "search";
+  openRecord(r, kind);
+}
+$("#pThumb").onclick = openPlayingRecord;
+$("#pTitle").onclick = openPlayingRecord;
+
 $("#pClose").onclick = () => {
   undockPlayer();
   $("#player").classList.add("hidden"); player.records = []; player.setMode = null;
@@ -1489,7 +1522,7 @@ $("#digCsv").onclick = () => {
 
 // ---------------------------------------------------------------- search
 const srch = { q: "", t: "release", page: 1, items: [], ent: null };
-$("#gSearch").onkeydown = e => { if (e.key === "Enter" && e.target.value.trim()) { $("#sQ").value = e.target.value; show("search"); runSearch(); } };
+$("#gSearch").onkeydown = e => { if (e.key === "Enter" && e.target.value.trim()) { $("#sQ").value = e.target.value; navPush({ view: "search", q: e.target.value.trim(), t: srch.t }); show("search"); runSearch(); } };
 document.addEventListener("keydown", e => {
   if (e.key === "/" && !e.target.closest("input, textarea, select")) { e.preventDefault(); $("#gSearch").focus(); }
 });
@@ -1512,6 +1545,7 @@ const entTile = r => `<div class="ent ${r.kind}" data-kind="${r.kind}" data-id="
 async function runSearch(page = 1) {
   const q = $("#sQ").value.trim(); if (!q) return;
   srch.q = q; srch.page = page; srch.ent = null;
+  if (page === 1) navPush({ view: "search", q, t: srch.t });
   $("#gSearch").value = q;
   $("#sHead").innerHTML = page === 1 ? `<p class="muted">Searching…</p>` : $("#sHead").innerHTML;
   try {
@@ -1563,11 +1597,12 @@ $("#sBody").onclick = async e => {
   }
 };
 $("#sHead").onclick = e => {
-  if (e.target.closest("#entBack")) { srch.ent = null; return runSearch(); }
+  if (e.target.closest("#entBack")) { return history.length > 1 ? history.back() : (srch.ent = null, runSearch()); }
   if (e.target.closest("#entDig")) { const en = srch.ent; return digFromEntity(en.kind, en.id, en.name); }
 };
 
 async function openEntity(kind, id, page = 1) {
+  if (page === 1) navPush({ view: "entity", kind, id });   // before switching views, so the scroll position is saved
   show("search");
   try {
     const d = await api(`/api/users/${state.uid}/${kind}/${id}/discography?page=${page}`);
@@ -1575,7 +1610,7 @@ async function openEntity(kind, id, page = 1) {
     srch.items = page === 1 ? d.items : srch.items.concat(d.items);
     $("#sHead").innerHTML = `<div class="ehead">
       <div class="cv ${d.image ? "" : "ini"}" style="background-image:url('${esc(d.image || "")}');${kind === "label" ? "border-radius:8px" : ""}">${d.image ? "" : esc(initials(d.name))}</div>
-      <div><button id="entBack" class="ghost sm">← Back to results</button><h2>${esc(d.name)}</h2>
+      <div><button id="entBack" class="ghost sm">← Back</button><h2>${esc(d.name)}</h2>
         ${d.profile ? `<p>${esc(d.profile.replace(/\[[a-z]=?([^\]]*)\]/gi, "$1"))}</p>` : ""}
         <button id="entDig">⛏ Dig from this ${kind}</button> <a href="https://www.discogs.com/${kind}/${d.id}" target="_blank"><button class="ghost">Discogs ↗</button></a></div></div>`;
     $("#sBody").innerHTML = `<div class="tiles">${srch.items.map(recTile).join("")}</div>`;
@@ -1790,5 +1825,6 @@ $("#settingsBody").onchange = e => {
 };
 $("#settingsBtn").onclick = () => state.uid && show("settings");
 
+history.replaceState({ view: "dig" }, "", location.pathname);
 setDisc(Number(store.get("adv", 45)));
 loadUsers();
