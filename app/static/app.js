@@ -556,10 +556,12 @@ async function toggleDigital(r, pos = "", title = "", artist = "") {
 // 🇺🇸 links to Discogs' marketplace filtered to US sellers. Cards cover every pressing of the record (its master);
 // the pressing picker links each exact pressing. (The API can't tell us seller locations, so it's a link, not a status.)
 const US = "ships_from=United+States";
+const vinylOnly = () => store.get("vinylOnly", true);
 function usFlag(r, exact) {
   const all = !exact && r.master_id;
-  const href = all ? `https://www.discogs.com/sell/list?master_id=${r.master_id}&${US}` : `https://www.discogs.com/sell/release/${r.id}?${US}`;
-  const tip = all ? "US sellers, all pressings of this record (opens Discogs)" : "US sellers, this exact pressing (opens Discogs)";
+  const vf = vinylOnly() ? "&format=Vinyl" : "";
+  const href = all ? `https://www.discogs.com/sell/list?master_id=${r.master_id}&${US}${vf}` : `https://www.discogs.com/sell/release/${r.id}?${US}`;
+  const tip = all ? `US sellers, all ${vinylOnly() ? "vinyl " : ""}pressings of this record (opens Discogs)` : "US sellers, this exact pressing (opens Discogs)";
   return `<a class="usflag" href="${href}" target="_blank" rel="noopener" title="${tip}">🇺🇸${all ? "<sup>all</sup>" : ""}</a>`;
 }
 
@@ -1514,8 +1516,19 @@ function pressTracks(rec) {
       <button class="addt" data-act="tset" data-pos="${esc(t.position)}">+ add</button></div>`).join("");
 }
 
+// Discogs' main format (Vinyl, CD, Cassette…) decides; the free-text description is only a fallback.
+const isVinylPressing = p => (p.major || []).length ? p.major.some(m => /vinyl|acetate|lathe|flexi/i.test(m || ""))
+  : /vinyl|\blp\b|12"|7"|10"|12″|7″/i.test(p.format || "");
 function renderPressings() {
-  $("#prList").innerHTML = press.pressings.map(p => {
+  const vin = press.pressings.filter(isVinylPressing);
+  const others = press.pressings.filter(p => !isVinylPressing(p) && !p.this && !p.wanted && !p.owned).length;
+  const filtering = vinylOnly() && !press.showAll && vin.length > 0;
+  // keep the pressing you're looking at, own or want visible even if it isn't vinyl
+  const rows = filtering ? press.pressings.filter(p => isVinylPressing(p) || p.this || p.wanted || p.owned) : press.pressings;
+  const otherFormats = [...new Set(press.pressings.filter(p => !isVinylPressing(p)).flatMap(p => p.major?.length ? p.major : [(p.format || "").split(",")[0]]).filter(Boolean))].slice(0, 3).join(", ");
+  const foot = !vinylOnly() || !others ? "" : !vin.length ? `<p class="hint prfoot">No vinyl pressings listed on Discogs, so all formats are shown.</p>` :
+    `<button class="more prfoot" id="prShowAll">${press.showAll ? "Vinyl only" : `Show ${others} other format${others === 1 ? "" : "s"}${otherFormats ? ` (${esc(otherFormats)})` : ""}`}</button>`;
+  $("#prList").innerHTML = rows.map(p => {
     const flag = [p.suggested ? `SUGGESTED · ${press.suggest_reason.toUpperCase()}` : "", p.this ? "THIS ONE" : "", p.owned ? "IN YOUR COLLECTION" : ""].filter(Boolean).join(" · ");
     const op = press.open[p.id];
     return `<div class="pr ${p.suggested ? "sug" : ""} ${op ? "open" : ""}" data-id="${p.id}">
@@ -1530,10 +1543,11 @@ function renderPressings() {
       </div>
       ${op ? `<div class="prtracks">${op === "loading" ? `<p class="muted">Loading tracks…</p>` : pressTracks(op)}</div>` : ""}
     </div>`;
-  }).join("");
+  }).join("") + foot;
 }
 $("#prList").onclick = async e => {
   if (e.target.closest(".usflag")) return;     // let the 🇺🇸 link open Discogs without toggling the row
+  if (e.target.id === "prShowAll") { press.showAll = !press.showAll; return renderPressings(); }
   const b = e.target.closest("[data-a], [data-act]"); if (!b) return;
   const id = Number(e.target.closest(".pr").dataset.id);
   const p = press.pressings.find(x => x.id === id);
@@ -1875,6 +1889,8 @@ function renderSettings() {
     <p class="hint">YouTube's player has to stay visible (at least 200×200) or YouTube may stop it. <b>Audio only</b> streams the same tracks through your Record Hole server instead: no video, pitch is always ready, and each track takes a second or two longer to start.</p></section>
   <section><h3>BPM &amp; key analysis</h3><p>Audio is analyzed on this server's CPU. Apple previews are tried first.</p>
     <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when there's no Apple preview (most vinyl-only records)</label></section>
+  <section><h3>Formats</h3>
+    <label class="check"><input type="checkbox" id="setVinyl" ${vinylOnly() ? "checked" : ""}> Vinyl only: the ♡ pressing picker shows vinyl pressings (other formats one tap away), and 🇺🇸 seller links filter to vinyl</label></section>
   <section><h3>Digging</h3>
     <label class="check"><input type="checkbox" id="setLoad" ${store.get("loadDetails", false) ? "checked" : ""}> Load ratings &amp; prices automatically after every dig (more Discogs calls)</label>
     <div class="setrow" style="margin-top:12px"><label class="lblx">Shown-before history</label><button class="ghost sm" id="setResetShown">Reset</button>
@@ -1913,6 +1929,7 @@ $("#settingsBody").onclick = async e => {
 };
 $("#settingsBody").onchange = e => {
   if (e.target.id === "setYT") store.set("allowYT", e.target.checked);
+  if (e.target.id === "setVinyl") store.set("vinylOnly", e.target.checked);
   if (e.target.id === "setLoad") { store.set("loadDetails", e.target.checked); $("#loadDetails").checked = e.target.checked; }
 };
 $("#settingsBtn").onclick = () => state.uid && show("settings");
