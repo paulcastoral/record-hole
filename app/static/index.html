@@ -12,8 +12,8 @@
 </head>
 <body>
 <header>
-  <button id="navBack" class="ghost navback hidden" title="Back">←</button>
-  <div class="brand">record<span>hole</span></div>
+  <a class="brand" id="brandHome" href="#" title="Home">record<span>hole</span></a>
+  <div class="navarrows"><button id="navBack" class="ghost" title="Back">←</button><button id="navFwd" class="ghost" title="Forward">→</button></div>
   <nav>
     <button data-view="dig" class="on">Dig</button>
     <button data-view="library">Collections</button>
@@ -44,6 +44,9 @@
       <p id="setupErr" class="err"></p>
     </div>
   </section>
+
+  <!-- home -->
+  <section id="view-home" class="view hidden"><div id="homeBody" class="home"></div></section>
 
   <!-- dig -->
   <section id="view-dig" class="view dig">
@@ -121,6 +124,7 @@
 
     <div class="digmain">
       <div id="digBar" class="progress hidden"><div></div><span></span></div>
+      <div id="digName" class="digname hidden"></div>
       <p id="basedOn" class="muted"></p>
       <details id="taste" class="taste hidden">
         <summary><div><h5>Your taste profile</h5><span id="tasteLine" class="muted"></span></div><span class="caret">⌄</span></summary>

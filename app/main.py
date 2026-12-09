@@ -296,6 +296,7 @@ class DigReq(BaseModel):
     crate: str = "me"
     base: str = "collection"     # collection | want | both | found | folder:<id> | release:<id>
     seed: str | None = None      # v1 compatibility
+    base_label: str | None = None  # human name for the base (a record title, label or folder), for dig titles
     keep: list[str] = []
     drop: list[str] = []
     text: str = ""
@@ -430,11 +431,37 @@ def enrich(uid: int, body: Enrich):
     return run_job(work)
 
 
+def dig_summary(r):
+    out = json.loads(r["results"])
+    res, prof, st = out.get("results", []), out.get("profile") or {}, out.get("stats") or {}
+    return {"id": r["id"], "name": r["name"], "params": json.loads(r["params"]), "created_at": r["created_at"],
+            "count": len(res), "new_artists": st.get("new_artists", sum(1 for x in res if x.get("new_artist"))),
+            "base_count": out.get("base_count") or prof.get("records"),
+            "top_labels": [x["name"] for x in (prof.get("labels") or [])[:3]],
+            "top_styles": [x["name"] for x in (prof.get("styles") or [])[:3]],
+            "covers": [x.get("thumb") for x in res if x.get("thumb")][:4]}
+
+
 @app.get("/api/users/{uid}/digs")
-def recent_digs(uid: int):
-    rows = db.q("SELECT id, params, created_at, results FROM digs WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,))
-    return [{"id": r["id"], "params": json.loads(r["params"]), "created_at": r["created_at"],
-             "count": len(json.loads(r["results"]).get("results", []))} for r in rows]
+def recent_digs(uid: int, limit: int = 40):
+    rows = db.q("SELECT * FROM digs WHERE user_id=? ORDER BY (name IS NULL), id DESC LIMIT ?", (uid, limit))
+    return [dig_summary(r) for r in rows]
+
+
+class DigPatch(BaseModel):
+    name: str | None = None
+
+
+@app.patch("/api/digs/{did}")
+def rename_dig(did: int, body: DigPatch):
+    db.x("UPDATE digs SET name=? WHERE id=?", ((body.name or "").strip() or None, did))
+    return dig_summary(db.q1("SELECT * FROM digs WHERE id=?", (did,)))
+
+
+@app.delete("/api/digs/{did}")
+def delete_dig(did: int):
+    db.x("DELETE FROM digs WHERE id=?", (did,))
+    return {"ok": True}
 
 
 @app.get("/api/digs/{did}")
@@ -444,6 +471,9 @@ def get_dig(did: int):
         raise HTTPException(404)
     out = json.loads(r["results"])
     out["params"] = json.loads(r["params"])
+    out["name"] = r["name"]
+    out["dig_id"] = did
+    out["created_at"] = r["created_at"]
     return out
 
 

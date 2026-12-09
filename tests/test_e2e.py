@@ -501,3 +501,24 @@ def test_audio_cache_ranges_prefetch_and_prune(monkeypatch, tmp_path):
     os.utime(youtube.cached_path("aaaaaaaaaaa"), (1, 1))
     youtube.prune(limit_mb=0.25)                # room for 2 of the 3 files
     assert youtube.cached_path("aaaaaaaaaaa") is None and youtube.cached_path("bbbbbbbbbbb") and youtube.cached_path("ccccccccccc")
+
+
+def test_named_digs():
+    u = c.post("/api/users", json={"name": "ND", "token": "nd"}).json()
+    uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    a = wait(c.post(f"/api/users/{uid}/dig", json={"depth": 1, "base_label": "my crate"}).json())
+    b = wait(c.post(f"/api/users/{uid}/dig", json={"depth": 1, "keep": ["Deep House"]}).json())
+    lst = c.get(f"/api/users/{uid}/digs").json()
+    assert [d["id"] for d in lst] == [b["dig_id"], a["dig_id"]]
+    d0 = lst[1]
+    assert d0["params"]["base_label"] == "my crate" and d0["count"] == len(a["results"]) and d0["top_labels"] and d0["base_count"]
+    r = c.patch(f"/api/digs/{a['dig_id']}", json={"name": "  Friday warmup digs "}).json()
+    assert r["name"] == "Friday warmup digs"
+    lst = c.get(f"/api/users/{uid}/digs").json()
+    assert lst[0]["name"] == "Friday warmup digs", "named digs come first"
+    assert c.get(f"/api/digs/{a['dig_id']}").json()["name"] == "Friday warmup digs"
+    c.patch(f"/api/digs/{a['dig_id']}", json={"name": ""})
+    assert c.get(f"/api/digs/{a['dig_id']}").json()["name"] is None
+    c.delete(f"/api/digs/{b['dig_id']}")
+    assert [d["id"] for d in c.get(f"/api/users/{uid}/digs").json()] == [a["dig_id"]]

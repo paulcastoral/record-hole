@@ -84,6 +84,8 @@ def conn():
                              ("updated_by", "INTEGER"), ("updated_at", "REAL")):
                 if col not in tm:
                     _conn.execute(f"ALTER TABLE track_meta ADD COLUMN {col} {typ}")
+            if "name" not in {r[1] for r in _conn.execute("PRAGMA table_info(digs)")}:
+                _conn.execute("ALTER TABLE digs ADD COLUMN name TEXT")
             if "master_bpm" not in {r[1] for r in _conn.execute("PRAGMA table_info(sets)")}:
                 _conn.execute("ALTER TABLE sets ADD COLUMN master_bpm TEXT")
             _conn.commit()

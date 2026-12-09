@@ -6,7 +6,7 @@ const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem("r
                 set: (k, v) => { try { localStorage.setItem("recordhole." + k, JSON.stringify(v)); } catch {} } };
 
 const state = {
-  users: [], uid: null, view: "dig",
+  users: [], uid: null, view: "home",
   crate: "me", base: "collection", styleSel: {},     // style -> "keep" | "drop"
   dig: null, resStyle: "All",
   libKind: "collection", lib: [], sets: [], setId: null, set: null, selRow: null, sideTab: "next",
@@ -82,7 +82,7 @@ async function onUser() {
   await buildCrateSel();
   await refreshBase();
   await loadPastDigs();
-  show(state.view === "setup" ? "dig" : state.view);
+  show(state.view === "setup" ? "home" : state.view);
 }
 
 async function runSync() {
@@ -106,7 +106,7 @@ $("#saveUser").onclick = async () => {
     const u = await api("/api/users", { method: "POST", body: { name: $("#newName").value, token: $("#newToken").value } });
     $("#newName").value = $("#newToken").value = "";
     store.set("uid", u.id);
-    state.view = "dig";
+    state.view = "home";
     await loadUsers();
   } catch (e) { $("#setupErr").textContent = e.message; }
 };
@@ -120,13 +120,15 @@ function navLabel(st) {
   if (!st) return "";
   if (st.view === "entity") return st.name || (st.kind === "label" ? "the label" : "the artist");
   if (st.view === "search") return `search “${st.q}”`;
-  return { dig: "Dig", library: "Collections", digital: "Digital crate", sets: "Sets", settings: "Settings" }[st.view] || st.view;
+  return { home: "Home", dig: "Dig", library: "Collections", digital: "Digital crate", sets: "Sets", settings: "Settings" }[st.view] || st.view;
 }
+const navMax = { get: () => Number(sessionStorage.getItem("rh.navmax") || 0), set: v => sessionStorage.setItem("rh.navmax", v) };
 function updateBackBtn() {
   const cur = history.state || {};
-  const prev = cur.prev;
-  $("#navBack").classList.toggle("hidden", !(cur.idx > 0));
-  $("#navBack").title = prev ? `Back to ${navLabel(prev)}` : "Back";
+  $("#navBack").disabled = !(cur.idx > 0);
+  $("#navBack").title = cur.prev ? `Back to ${navLabel(cur.prev)}` : "Back";
+  $("#navFwd").disabled = !((cur.idx || 0) < navMax.get());
+  $("#navFwd").title = $("#navFwd").disabled ? "Forward" : "Forward";
 }
 function navPush(st) {
   if (nav.restoring) return;
@@ -136,6 +138,7 @@ function navPush(st) {
   const idx = ((cur && cur.idx) || 0) + 1;
   const prev = cur ? { view: cur.view, kind: cur.kind, q: cur.q, name: cur.name } : null;
   history.pushState({ ...st, idx, prev }, "", "#" + [st.view, st.kind, st.id, st.q && encodeURIComponent(st.q)].filter(Boolean).join("/"));
+  navMax.set(idx);       // a new step clears any "forward" history, like the browser does
   updateBackBtn();
 }
 window.addEventListener("popstate", async e => {
@@ -151,6 +154,8 @@ window.addEventListener("popstate", async e => {
   updateBackBtn();
 });
 $("#navBack").onclick = () => history.back();
+$("#navFwd").onclick = () => history.forward();
+$("#brandHome").onclick = e => { e.preventDefault(); if (state.uid) show("home"); };
 
 function show(view) {
   state.view = view;
@@ -161,6 +166,7 @@ function show(view) {
   if (view === "sets") loadSets();
   if (view === "digital") loadDigital();
   if (view === "settings") renderSettings();
+  if (view === "home") renderHome();
   if (view === "dig" && state.dig) renderResults();   // pick up notation/theme changes
   if (view === "search") $("#sQ").focus();
 }
@@ -351,15 +357,19 @@ const advWord = v => v < 30 ? "Familiar" : v < 65 ? "Balanced discovery" : "Down
 
 async function loadPastDigs() {
   const digs = await api(`/api/users/${state.uid}/digs`);
+  state.digList = digs;
   $("#pastSel").innerHTML = `<option value="">—</option>` + digs.map(d =>
-    `<option value="${d.id}">${ago(d.created_at)} · ${esc(d.params.crate && d.params.crate !== "me" ? d.params.crate.replace(/^d:/, "") + " · " : "")}${esc(d.params.base || d.params.seed)} · ${d.count}</option>`).join("");
+    `<option value="${d.id}">${d.name ? "★ " + esc(d.name) : esc(digAutoTitle(d.params))} · ${d.count} · ${fmtWhen(d.created_at)}</option>`).join("");
 }
-$("#pastSel").onchange = async e => { if (e.target.value) { const d = await api(`/api/digs/${e.target.value}`); d.dig_id = Number(e.target.value); renderDig(d); } };
+$("#pastSel").onchange = async e => { if (e.target.value) { const d = await api(`/api/digs/${e.target.value}`); state.resStyle = "All"; renderDig(d); } };
 
 async function runDig() {
   $("#digBtn").disabled = true;
   $("#digEmpty").classList.add("hidden");
-  const params = { crate: state.crate, base: effectiveBase(), ...narrowParams(),
+  const eb = effectiveBase();
+  const base_label = eb.startsWith("release:") ? ($("#oneRec").value || "").replace(/ \[\d+\]$/, "") :
+    eb.startsWith("folder:") ? $("#folderOnly").selectedOptions[0]?.textContent : (eb.startsWith("artist:") || eb.startsWith("label:")) ? state.baseName : null;
+  const params = { crate: state.crate, base: eb, base_label, ...narrowParams(),
     skip_owned: $("#optOwned").checked, skip_seen: $("#optSeen").checked, new_only: $("#optNew").checked, vinyl_only: $("#optVinyl").checked,
     adventure: $("#adv").value / 100, depth: Number($("#depthSel").value) };
   $("#digDone").textContent = "";
@@ -380,6 +390,37 @@ async function runDig() {
 $("#digBtn").onclick = runDig;
 
 // ---------------------------------------------------------------- dig results
+// Names for digs: your own name if you gave one, otherwise a description built from how it was dug.
+function digAutoTitle(p) {
+  p = p || {};
+  const who = !p.crate || p.crate === "me" ? "" : p.crate.startsWith("d:") ? `${p.crate.slice(2)}'s ` :
+    `${state.users.find(u => "u:" + u.id === p.crate)?.name || "A friend"}'s `;
+  const b = p.base || p.seed || "collection";
+  let what = { collection: "Collection", want: "Wantlist", both: "Collection + wantlist", found: "Finds" }[b];
+  if (!what) {
+    const [k] = b.split(":");
+    what = p.base_label ? (k === "release" ? `“${p.base_label}”` : p.base_label) : { release: "One record", folder: "A folder", artist: "An artist", label: "A label" }[k] || b;
+    if (k === "artist" || k === "label") what = `${what} (${k})`;
+  }
+  return `${who}${who ? what.toLowerCase() : what} · ${advWord((p.adventure ?? 0.45) * 100)}`;
+}
+function digNarrowing(p) {
+  p = p || {}; const bits = [];
+  if ((p.keep || []).length) bits.push(`only ${p.keep.join(", ")}`);
+  if ((p.drop || []).length) bits.push(`minus ${p.drop.join(", ")}`);
+  if (p.text) bits.push(`“${p.text}”`);
+  if (p.year_from || p.year_to) bits.push(`${p.year_from || "…"}–${p.year_to || "…"}`);
+  if (p.format && p.format !== "Any") bits.push(p.format);
+  if (p.added_since) bits.push(`added since ${p.added_since}`);
+  const lo = (p.leave_out_records || []).length + (p.leave_out_artists || []).length + (p.leave_out_labels || []).length;
+  if (lo) bits.push(`${lo} left out`);
+  if (p.new_only) bits.push("new artists only");
+  if (p.vinyl_only) bits.push("vinyl");
+  return bits.join(" · ");
+}
+const depthWord = d => ({ 1: "Quick", 2: "Normal", 3: "Deep" }[d] || "");
+const fmtWhen = t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 function baseLabel(p) {
   const crate = !p.crate || p.crate === "me" ? "your" : p.crate.startsWith("d:") ? `${p.crate.slice(2)}'s` :
     `${state.users.find(u => "u:" + u.id === p.crate)?.name || "a friend"}'s`;
@@ -391,8 +432,31 @@ function baseLabel(p) {
 }
 
 
+function renderDigName() {
+  const d = state.dig, el = $("#digName");
+  if (!d || !(d.results || []).length) return el.classList.add("hidden");
+  el.classList.remove("hidden");
+  const p = d.params || {};
+  const sub = [digNarrowing(p), depthWord(p.depth), d.created_at ? fmtWhen(d.created_at) : "just now"].filter(Boolean).join(" · ");
+  el.innerHTML = `<b>${esc(d.name || digAutoTitle(p))}</b>
+    <button class="more" id="digRename">${d.name ? "✎ Rename" : "✎ Name this dig"}</button>
+    <span class="hint" style="margin:0;flex-basis:100%">${esc(sub)}</span>`;
+  $("#digRename").onclick = () => {
+    el.querySelector("b").outerHTML = `<input id="digNameIn" value="${esc(d.name || "")}" placeholder="${esc(digAutoTitle(p))}">`;
+    const inp = $("#digNameIn"); inp.focus(); inp.select();
+    const save = async () => {
+      if (!d.dig_id) return renderDigName();
+      const r = await api(`/api/digs/${d.dig_id}`, { method: "PATCH", body: { name: inp.value } });
+      d.name = r.name; renderDigName(); loadPastDigs();
+    };
+    inp.onkeydown = e => { if (e.key === "Enter") save(); if (e.key === "Escape") renderDigName(); };
+    inp.onblur = save;
+  };
+}
+
 function renderDig(out) {
   state.dig = out;
+  renderDigName();
   const p = out.profile || {}, params = out.params || {};
   const filtered = (params.leave_out_records || []).length || (params.leave_out_artists || []).length || (params.leave_out_labels || []).length || params.folder_only || params.folder_exclude || params.added_since || (params.keep || []).length || (params.drop || []).length || params.text || params.year_from || params.year_to || (params.format && params.format !== "Any");
   $("#basedOn").textContent = out.results?.length
@@ -1843,6 +1907,87 @@ $("#settingsBody").onchange = e => {
 };
 $("#settingsBtn").onclick = () => state.uid && show("settings");
 
-history.replaceState({ view: "dig", idx: 0 }, "", location.pathname); updateBackBtn();
+// ---------------------------------------------------------------- home
+async function renderHome() {
+  const el = $("#homeBody"), u = state.users.find(x => x.id === state.uid) || {};
+  const [digs, found, dig, sets, base] = await Promise.all([
+    api(`/api/users/${state.uid}/digs?limit=12`), api(`/api/users/${state.uid}/found`), api(`/api/users/${state.uid}/digital`),
+    api(`/api/users/${state.uid}/sets`), api(`/api/users/${state.uid}/base?crate=me&base=collection`).catch(() => null)]);
+  const coll = state.collCache || [];
+  const styles = topN(coll, r => r.styles, 6), labels = topN(coll, r => r.label, 4);
+  const decade = topN(coll, r => r.year ? `${Math.floor(r.year / 10) * 10}s` : null, 1)[0];
+  const v = base?.value, friends = state.users.filter(x => x.id !== state.uid);
+  const hour = new Date().getHours(), greet = hour < 12 ? "Morning" : hour < 18 ? "Afternoon" : "Evening";
+  const digCard = d => `<div class="digcard" data-dig="${d.id}">
+      <div class="mosaic">${[0, 1, 2, 3].map(i => `<i style="background-image:url('${esc(d.covers[i] || "")}')"></i>`).join("")}</div>
+      <div class="dc"><b>${esc(d.name || digAutoTitle(d.params))}</b>
+        <div class="sub">${esc([d.name ? digAutoTitle(d.params) : "", digNarrowing(d.params)].filter(Boolean).join(" · ")) || "&nbsp;"}</div>
+        <div class="meta">${d.count} records · ${d.new_artists} new artists${d.top_labels.length ? ` · ${esc(d.top_labels.slice(0, 2).join(", "))}` : ""}<br>${fmtWhen(d.created_at)}</div></div>
+      <div class="acts"><button data-ren="${d.id}">✎ ${d.name ? "Rename" : "Name"}</button><button data-del="${d.id}" title="Delete this dig">✕</button></div></div>`;
+  el.innerHTML = `
+    <section class="hero">
+      <div><h1>${greet}, ${esc(u.name || "digger")}.</h1>
+        <p>What are we digging tonight?</p>
+        <p class="mono">${u.collection || 0} records · ${u.wants || 0} wanted${v ? ` · worth ${v.minimum} – ${v.maximum}` : ""}</p></div>
+      <div class="quick">
+        <button data-q="collection">⛏ Dig my collection</button>
+        <button class="alt" data-q="hole">🕳 Down the hole</button>
+        <button class="alt" data-q="want">♡ From my wantlist</button>
+        ${friends.map(f => `<button class="alt" data-q="u:${f.id}">${esc(f.name)}'s crate</button>`).join("")}
+        <button class="alt" data-q="open">Open Dig →</button>
+      </div>
+    </section>
+    <section><h3>Your digs ${digs.length ? `<a data-go="dig">all in Dig → Past digs</a>` : ""}</h3>
+      ${digs.length ? `<div class="digcards">${digs.map(digCard).join("")}</div>` : `<p class="empty-s">No digs yet. Hit “Dig my collection” to start.</p>`}</section>
+    <div class="homecols">
+      <section><h3>Recently found <a data-go="found">See all →</a></h3>
+        ${found.length ? `<div class="mini-tiles">${found.slice(0, 6).map(r => `<div class="tile" data-found="${r.id}">
+          <div class="cv ${r.cover || r.thumb ? "" : "ini"}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}</div>
+          <b>${esc(r.title)}</b><span>${esc(r.artist)}</span></div>`).join("")}</div>` : `<p class="empty-s">Records you ♡ while digging land here.</p>`}</section>
+      <section><h3>Digital crate <a data-go="digital">Open →</a></h3>
+        ${dig.length ? `<div class="hlist">${dig.filter(d => d.status !== "bought").slice(0, 6).map(d => `<div class="hrow" data-go="digital">${thumbOr(d.thumb, d.label)}
+          <div class="t"><b>${esc(d.track_title || d.title)}</b><span>${esc(d.track_artist || d.artist)}${d.track_title ? ` · ${esc(d.title)}` : ""}</span></div></div>`).join("")}</div>`
+          : `<p class="empty-s">Tap ◇ on a record or track to save it for buying digitally.</p>`}</section>
+      <section><h3>Sets <a data-go="sets">Open →</a></h3>
+        ${sets.length ? `<div class="hlist">${sets.slice(0, 6).map(s => `<div class="hrow" data-set="${s.id}"><div class="t"><b>${esc(s.name)}</b>
+          <span>${s.n} records${s.master_bpm ? ` · master ${esc(s.master_bpm)} BPM` : ""}</span></div></div>`).join("")}</div>` : `<p class="empty-s">Build a set from any record with ＋.</p>`}</section>
+    </div>
+    <section><h3>Your crate</h3>
+      <div class="crate-stats">
+        <div><small>Mostly</small><div class="tags">${styles.map(([n, c]) => `<span class="tag">${esc(n)} · ${c}</span>`).join("") || "—"}</div></div>
+        <div><small>Labels you return to</small><div class="tags">${labels.map(([n, c]) => `<span class="tag on">${esc(n)} · ${c}</span>`).join("") || "—"}</div></div>
+        ${decade ? `<div><small>Sweet spot</small><b>the ${decade[0]}</b></div>` : ""}
+        <div><small>Last sync</small><span class="mono">${ago(u.last_sync)}</span></div>
+      </div></section>`;
+}
+$("#homeBody").onclick = async e => {
+  const q = e.target.closest("[data-q]");
+  if (q) {
+    const k = q.dataset.q;
+    if (k === "open") return show("dig");
+    show("dig");
+    state.crate = k.startsWith("u:") ? k : "me"; $("#crateSel").value = state.crate;
+    state.base = k === "want" ? "want" : "collection"; state.styleSel = {};
+    $$("#baseSeg button").forEach(x => x.classList.toggle("on", x.dataset.base === state.base));
+    $("#oneRow").classList.add("hidden");
+    if (k === "hole") setDisc(80); else if (k === "collection") setDisc(45);
+    await refreshBase().catch(() => {});
+    return runDig();
+  }
+  const ren = e.target.closest("[data-ren]"), del = e.target.closest("[data-del]");
+  if (ren) { e.stopPropagation(); const d = (await api(`/api/users/${state.uid}/digs?limit=40`)).find(x => x.id === +ren.dataset.ren);
+    const name = prompt("Name this dig", d?.name || digAutoTitle(d?.params)); if (name != null) { await api(`/api/digs/${ren.dataset.ren}`, { method: "PATCH", body: { name } }); renderHome(); loadPastDigs(); } return; }
+  if (del) { e.stopPropagation(); if (confirm("Delete this dig?")) { await api(`/api/digs/${del.dataset.del}`, { method: "DELETE" }); renderHome(); loadPastDigs(); } return; }
+  const dc = e.target.closest("[data-dig]");
+  if (dc) { show("dig"); const d = await api(`/api/digs/${dc.dataset.dig}`); state.resStyle = "All"; renderDig(d); $("#pastSel").value = dc.dataset.dig; return; }
+  const fd = e.target.closest("[data-found]");
+  if (fd) { const list = await api(`/api/users/${state.uid}/found`); const r = list.find(x => x.id === +fd.dataset.found); if (r) openRecord(r, "found"); return; }
+  const st = e.target.closest("[data-set]");
+  if (st) { state.setId = +st.dataset.set; return show("sets"); }
+  const go = e.target.closest("[data-go]");
+  if (go) { const g = go.dataset.go; if (g === "found") { lib.kind = "found"; show("library"); } else show(g); }
+};
+
+history.replaceState({ view: "home", idx: 0 }, "", location.pathname); navMax.set(0); updateBackBtn();
 setDisc(Number(store.get("adv", 45)));
 loadUsers();

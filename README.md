@@ -4,6 +4,11 @@
 
 Find records you'll love, starting from your Discogs collection. Runs on your own box, shared with a few friends.
 
+- **Home** (click the Record Hole logo; it's also the landing page):
+  - One-click digs: your collection, Down the hole, your wantlist, or a friend's crate.
+  - **Your digs** as cards. Name them (✎), reopen them, or delete them. Unnamed digs describe themselves, e.g. "Collection · Down the hole · only Deep House · 70 records · 12 new artists · Strictly Rhythm, Prescription".
+  - Recently found, digital crate, sets, and your crate at a glance: top styles, the labels you return to, your sweet-spot decade, and collection value.
+- **← → arrows** next to the logo, plus the browser's Back/Forward, step through where you've been and restore scroll.
 - **Dig**: choose *whose crate* (yours, a friend's on this server, or any collector's public Discogs collection) and base it on your Collection, Wantlist, Both, a folder, or One record.
   - **Narrow the base**, with a live "37 of 517" count and Clear: style chips (tap = keep only, again = leave out, again = clear), artist/label/title text, years, format, only this folder / leave out folder, added since, and **Browse the crate** to leave out specific records, artists or labels.
   - **Discovery**: *Familiar* (labels and artists you already return to, well-loved records), *Balanced*, or *Down the hole* (follows remixers, aliases and players further out, favoring obscure records and new names). There's a fine-tune slider too.
