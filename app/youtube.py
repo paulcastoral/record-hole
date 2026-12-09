@@ -118,3 +118,125 @@ def proxy(video_id, range_header=None):
         finally:
             resp.close(); client.close()
     return resp.status_code, out, body()
+
+
+# ------------------------------------------------------------------ audio cache (fast scrubbing + pitch)
+# Relaying YouTube byte ranges live is slow (every seek is a new throttled request), so deck mode downloads
+# each track's audio once (yt-dlp fetches it in fast chunks) and serves it from local disk.
+import os
+
+AUDIO_DIR = os.environ.get("RECORDHOLE_AUDIO", os.path.join(os.path.dirname(os.path.abspath(db.DB_PATH)), "audio"))
+AUDIO_MB = int(os.environ.get("RECORDHOLE_AUDIO_MB", "2000"))
+_locks = {}
+_locks_guard = threading.Lock()
+
+
+def _lock_for(video_id):
+    with _locks_guard:
+        return _locks.setdefault(video_id, threading.Lock())
+
+
+def cached_path(video_id):
+    if not os.path.isdir(AUDIO_DIR):
+        return None
+    for f in os.listdir(AUDIO_DIR):
+        if f.startswith(video_id + ".") and not f.endswith(".part"):
+            return os.path.join(AUDIO_DIR, f)
+    return None
+
+
+def download_audio(video_id, dest_dir):
+    """Download the best audio-only stream (no re-encode). Returns the file path."""
+    import yt_dlp
+    opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
+            "format": "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio",
+            "outtmpl": os.path.join(dest_dir, f"{video_id}.%(ext)s"), "max_filesize": 80_000_000}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+        return ydl.prepare_filename(info)
+
+
+def ensure_audio(video_id):
+    """Path to this track's audio on disk, downloading it the first time (one download per track at a time)."""
+    hit = cached_path(video_id)
+    if hit:
+        os.utime(hit)          # mark as recently used
+        return hit
+    with _lock_for(video_id):
+        hit = cached_path(video_id)
+        if hit:
+            return hit
+        os.makedirs(AUDIO_DIR, exist_ok=True)
+        path = download_audio(video_id, AUDIO_DIR)
+        if not os.path.exists(path):
+            path = cached_path(video_id)
+        if not path:
+            raise RuntimeError("download failed")
+        prune()
+        return path
+
+
+def prune(limit_mb=None):
+    """Keep the cache under its size cap by deleting the least recently played tracks."""
+    limit = (limit_mb or AUDIO_MB) * 1024 * 1024
+    if not os.path.isdir(AUDIO_DIR):
+        return
+    files = [os.path.join(AUDIO_DIR, f) for f in os.listdir(AUDIO_DIR) if not f.endswith(".part")]
+    files.sort(key=lambda f: os.stat(f).st_mtime)
+    total = sum(os.path.getsize(f) for f in files)
+    while files and total > limit:
+        f = files.pop(0)
+        total -= os.path.getsize(f)
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+
+
+def prefetch(video_id):
+    if cached_path(video_id):
+        return
+    threading.Thread(target=lambda: _safe(ensure_audio, video_id), daemon=True).start()
+
+
+def _safe(fn, *a):
+    try:
+        fn(*a)
+    except Exception:
+        pass
+
+
+CTYPES = {".m4a": "audio/mp4", ".mp4": "audio/mp4", ".webm": "audio/webm", ".opus": "audio/ogg", ".mp3": "audio/mpeg", ".wav": "audio/wav"}
+
+
+def serve_file(path, range_header=None):
+    """(status, headers, iterator) for a local file with HTTP Range support, so scrubbing is instant."""
+    size = os.path.getsize(path)
+    ctype = CTYPES.get(os.path.splitext(path)[1].lower(), "audio/mp4")
+    start, end, status = 0, size - 1, 200
+    if range_header and range_header.startswith("bytes="):
+        a, _, b = range_header[6:].split(",")[0].partition("-")
+        if a.strip():
+            start = int(a); end = int(b) if b.strip() else size - 1
+        elif b.strip():                      # suffix range: last N bytes
+            start = max(0, size - int(b)); end = size - 1
+        end = min(end, size - 1)
+        if start > end or start >= size:
+            return 416, {"Content-Range": f"bytes */{size}"}, iter([b""])
+        status = 206
+    headers = {"Content-Type": ctype, "Accept-Ranges": "bytes", "Content-Length": str(end - start + 1),
+               "Cache-Control": "private, max-age=3600"}
+    if status == 206:
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+
+    def body():
+        with open(path, "rb") as f:
+            f.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = f.read(min(256 * 1024, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+                yield chunk
+    return status, headers, body()

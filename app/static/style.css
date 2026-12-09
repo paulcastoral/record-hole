@@ -555,3 +555,6 @@ body.docked #player .pmedia iframe, body.docked #player #ytHost { width: 100% !i
   background: #000b; color: #fff; border: 1px solid #fff4; border-radius: 20px; opacity: 0; transition: opacity .2s; }
 #pMedia:hover .hidevid, .hidevid:focus { opacity: 1; }
 @media (hover: none) { .hidevid { opacity: 1; } }
+
+#pPlay.busy { animation: rhpulse 1s ease-in-out infinite; }
+@keyframes rhpulse { 50% { opacity: .55; } }

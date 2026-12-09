@@ -423,6 +423,7 @@ def test_stream_proxy(monkeypatch):
             return 206, {"Content-Type": "audio/mp4", "Accept-Ranges": "bytes", "Content-Range": "bytes 10-19/100", "Content-Length": "10"}, iter([body[10:20]])
         return 200, {"Content-Type": "audio/mp4", "Accept-Ranges": "bytes", "Content-Length": "100"}, iter([body])
     monkeypatch.setattr(youtube, "proxy", fake_proxy)
+    monkeypatch.setattr(youtube, "ensure_audio", lambda vid: (_ for _ in ()).throw(RuntimeError("no cache")))
     r = c.get("/api/stream/abcdefghijk")
     assert r.status_code == 200 and r.headers["content-type"] == "audio/mp4" and len(r.content) == 100
     r = c.get("/api/stream/abcdefghijk", headers={"Range": "bytes=10-19"})
@@ -445,6 +446,7 @@ def test_youtube_proxy_ranges(monkeypatch):
             return httpx.Response(206, content=data[a:b + 1], headers={"Content-Range": f"bytes {a}-{b}/{len(data)}", "Content-Length": str(b - a + 1)})
         return httpx.Response(200, content=data, headers={"Content-Length": str(len(data))})
     monkeypatch.setattr(youtube, "transport", httpx.MockTransport(up))
+    monkeypatch.setattr(youtube, "ensure_audio", lambda vid: (_ for _ in ()).throw(RuntimeError("no cache")))
     youtube._urls["abcdefghijk"] = ("https://rr1.googlevideo.example/audio", {"User-Agent": "x"}, "audio/mp4", _t.time() + 999)
     r = c.get("/api/stream/abcdefghijk", headers={"Range": "bytes=100-199"})
     assert r.status_code == 206 and r.content == data[100:200]
@@ -453,3 +455,49 @@ def test_youtube_proxy_ranges(monkeypatch):
     youtube._urls["zzzzzzzzzzz"] = ("https://expired.example/a", {}, "audio/mp4", _t.time() + 999)
     assert c.get("/api/stream/zzzzzzzzzzz").status_code == 502
     assert "zzzzzzzzzzz" not in youtube._urls      # stale link dropped so the next try re-resolves
+
+
+
+def test_audio_cache_ranges_prefetch_and_prune(monkeypatch, tmp_path):
+    import threading
+    from app import youtube
+    monkeypatch.setattr(youtube, "AUDIO_DIR", str(tmp_path))
+    data = bytes(range(256)) * 400            # 100 KB
+    downloads = []
+    gate = threading.Event()
+    def fake_download(vid, dest):
+        downloads.append(vid)
+        gate.wait(2)
+        p = os.path.join(dest, f"{vid}.m4a")
+        open(p, "wb").write(data)
+        return p
+    monkeypatch.setattr(youtube, "download_audio", fake_download)
+    gate.set()
+    r = c.get("/api/stream/aaaaaaaaaaa")
+    assert r.status_code == 200 and r.content == data and r.headers["content-type"] == "audio/mp4"
+    r = c.get("/api/stream/aaaaaaaaaaa", headers={"Range": "bytes=1000-1999"})
+    assert r.status_code == 206 and r.content == data[1000:2000] and r.headers["content-range"] == f"bytes 1000-1999/{len(data)}"
+    r = c.get("/api/stream/aaaaaaaaaaa", headers={"Range": "bytes=-100"})
+    assert r.status_code == 206 and r.content == data[-100:]
+    assert c.get("/api/stream/aaaaaaaaaaa", headers={"Range": f"bytes={len(data) + 5}-"}).status_code == 416
+    assert downloads == ["aaaaaaaaaaa"], "served from cache after the first download"
+
+    # concurrent requests for a new track download it only once
+    gate.clear()
+    res = []
+    ts = [threading.Thread(target=lambda: res.append(c.get("/api/stream/bbbbbbbbbbb").status_code)) for _ in range(3)]
+    [t.start() for t in ts]; time.sleep(0.3); gate.set(); [t.join() for t in ts]
+    assert res == [200, 200, 200] and downloads.count("bbbbbbbbbbb") == 1
+
+    # prefetch runs in the background
+    assert c.post("/api/prefetch/ccccccccccc").json()["ok"]
+    for _ in range(50):
+        if youtube.cached_path("ccccccccccc"):
+            break
+        time.sleep(0.05)
+    assert youtube.cached_path("ccccccccccc")
+
+    # pruning drops least recently used tracks first
+    os.utime(youtube.cached_path("aaaaaaaaaaa"), (1, 1))
+    youtube.prune(limit_mb=0.25)                # room for 2 of the 3 files
+    assert youtube.cached_path("aaaaaaaaaaa") is None and youtube.cached_path("bbbbbbbbbbb") and youtube.cached_path("ccccccccccc")

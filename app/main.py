@@ -825,10 +825,23 @@ def stream(video_id: str, request: Request):
     if not re.fullmatch(r"[\w-]{11}", video_id):
         raise HTTPException(400, "Bad video id")
     try:
-        status, headers, body = youtube.proxy(video_id, request.headers.get("range"))
+        path = youtube.ensure_audio(video_id)          # downloaded once, then served from disk
+        status, headers, body = youtube.serve_file(path, request.headers.get("range"))
     except Exception as e:
-        raise HTTPException(502, f"Couldn't stream that track: {str(e)[:120]}")
-    return StreamingResponse(body, status_code=status, headers=headers, media_type=headers["Content-Type"])
+        try:   # fall back to relaying YouTube directly
+            status, headers, body = youtube.proxy(video_id, request.headers.get("range"))
+        except Exception:
+            raise HTTPException(502, f"Couldn't stream that track: {str(e)[:120]}")
+    return StreamingResponse(body, status_code=status, headers=headers, media_type=headers.get("Content-Type", "audio/mp4"))
+
+
+@app.post("/api/prefetch/{video_id}")
+def prefetch(video_id: str):
+    """Start downloading a track's audio in the background (the next one in the queue)."""
+    from . import youtube
+    if re.fullmatch(r"[\w-]{11}", video_id):
+        youtube.prefetch(video_id)
+    return {"ok": True}
 
 
 @app.get("/api/preview")

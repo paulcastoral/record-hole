@@ -1200,6 +1200,7 @@ async function renderPlayer() {
     if (player.resumeAt) { const t0 = player.resumeAt; player.resumeAt = 0; audio().addEventListener("loadedmetadata", () => { audio().currentTime = t0; }, { once: true }); }
     pitchForEntry(); applyPitch();
     audio().play().catch(() => {});
+    prefetchNext();
     return;
   }
   player.mode = "yt";
@@ -1285,13 +1286,14 @@ function updatePitchUI() {
 }
 function setPitch(p) {
   player.pitch = Math.max(-player.range, Math.min(player.range, Math.round(p * 10) / 10));
-  if (player.mode === "yt" && player.pitch !== 0) return enterDeck();
+  if (player.mode === "yt" && !player.deck && player.pitch !== 0) return enterDeck();
   applyPitch();
 }
 // The embedded YouTube player can't do fine or vinyl-style pitch, so hand the track to an <audio> stream from della.
 function enterDeck(note) {
   const q = player.queue[player.i];
   if (!q?.id) return applyPitch();
+  if (player.deck) return applyPitch();          // already switching/streaming
   player.resumeAt = yt?.getCurrentTime ? yt.getCurrentTime() : 0;
   if (yt?.stopVideo) yt.stopVideo();
   player.deck = true;
@@ -1310,6 +1312,27 @@ function pitchForEntry() {
     $("#pNote").textContent = `Matched to the set's master tempo (${m} BPM).`;
   }
 }
+// Show when the server is still fetching the track (first play of a track takes a few seconds; then it's cached).
+const loadingNote = on => {
+  const el = $("#pTrack"); if (!el) return;
+  const base = el.textContent.replace(/ · loading…$/, "");
+  el.textContent = on ? `${base} · loading…` : base;
+  $("#pPlay").classList.toggle("busy", on);
+};
+["waiting", "loadstart"].forEach(ev => audio().addEventListener(ev, () => { if (player.mode === "audio") loadingNote(true); }));
+["playing", "canplay", "pause"].forEach(ev => audio().addEventListener(ev, () => loadingNote(false)));
+async function prefetchNext() {
+  if (!(player.deck || listenSrc() === "ytaudio")) return;
+  let nxt = player.queue[player.i + 1];
+  if (!nxt && player.records.length && player.ri + 1 < player.records.length) {
+    const r2 = player.records[player.ri + 1];
+    if (!r2.tracklist) { try { Object.assign(r2, await api(`/api/users/${state.uid}/release/${r2.id}`)); } catch { return; } }
+    const qq = trackQueue(r2); nxt = (r2.track_position && qq.find(x => x.pos === r2.track_position)) || qq[0];
+  }
+  if (!nxt) return;
+  if (!nxt.id && !nxt.url && !nxt.failed && listenSrc() !== "apple") await resolveEntry(nxt).catch(() => {});
+  if (nxt.id) api(`/api/prefetch/${nxt.id}`, { method: "POST" }).catch(() => {});
+}
 audio().addEventListener("error", () => {
   if (!player.deck) return;
   player.deck = false; player.pitch = 0;
@@ -1327,7 +1350,7 @@ $("#pDown").onclick = () => setPitch(player.pitch - 0.1);
 $("#pUp").onclick = () => setPitch(player.pitch + 0.1);
 $("#pFader").ondblclick = () => setPitch(0);
 $$("#pRange button").forEach(b => b.onclick = () => { player.range = +b.dataset.r; store.set("pRange", player.range); setPitch(player.pitch); });
-$("#pMT").onclick = () => { player.mt = !player.mt; store.set("pMT", player.mt); if (player.mode === "yt") enterDeck(); else applyPitch(); };
+$("#pMT").onclick = () => { player.mt = !player.mt; store.set("pMT", player.mt); if (player.mode === "yt" && !player.deck) enterDeck(); else applyPitch(); };
 $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; applyPitch(); };
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
 $("#pDetect").onclick = () => { const q = player.queue[player.i]; if (player.rec && q?.pos) openMeta(player.rec.id, q.pos); };
