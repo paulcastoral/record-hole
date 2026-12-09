@@ -184,8 +184,11 @@
       <div class="tabs" id="digTabs"><button data-st="want" class="on">To get</button><button data-st="bought">Got it</button><button data-st="all">All</button></div>
       <input id="digFilter" placeholder="Filter…">
       <button id="digCsv" class="ghost">Export CSV</button>
+      <button id="digSlskAll" class="ghost" title="Search Soulseek for everything in To get and send the confident matches to slskd">⇣ Send all to Soulseek</button>
       <span class="muted">Records and tracks you want digitally. Local only: nothing here touches your Discogs wantlist.</span>
     </div>
+    <div id="slskBar" class="progress hidden"><div></div><span></span></div>
+    <div id="slskReport" class="slskreport hidden"></div>
     <div id="digitalList" class="dlist"></div>
   </section>
 
@@ -241,6 +244,24 @@
     <div class="seg" id="brTabs"><button data-t="records" class="on">Records</button><button data-t="artists">Artists</button><button data-t="labels">Labels</button></div>
     <input id="brQ" placeholder="🔍  Filter">
     <div id="brList" class="trklist"></div>
+  </div>
+</div>
+
+<!-- Soulseek -->
+<div id="slskModal" class="modal hidden">
+  <div class="box sheet slsk">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div><h3>⇣ Soulseek</h3><div id="skFor" class="muted"></div></div>
+      <button id="skClose" class="ghost sm">✕</button>
+    </div>
+    <div class="skq"><input id="skQ" placeholder="Search Soulseek…"><button id="skGo">Search</button></div>
+    <div class="skopts">
+      <div class="skfmt" id="skFmt"></div>
+      <label class="skbr">min MP3 <select id="skBr"><option value="0">any</option><option>192</option><option>256</option><option>320</option></select></label>
+      <label class="check"><input type="checkbox" id="skFree"> free slot only</label>
+    </div>
+    <div id="skBar" class="progress hidden"><div></div><span></span></div>
+    <div id="skList" class="sklist"></div>
   </div>
 </div>
 

@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS meta_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, release_id INTEGER, position TEXT, before TEXT, after TEXT,
   user_id INTEGER, created_at REAL, undone INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS user_prefs (
+  user_id INTEGER, key TEXT, value TEXT, PRIMARY KEY (user_id, key)
+);
 CREATE TABLE IF NOT EXISTS sets (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, notes TEXT, created_at REAL
 );
@@ -84,6 +87,10 @@ def conn():
                              ("updated_by", "INTEGER"), ("updated_at", "REAL")):
                 if col not in tm:
                     _conn.execute(f"ALTER TABLE track_meta ADD COLUMN {col} {typ}")
+            dg = {r[1] for r in _conn.execute("PRAGMA table_info(digital)")}
+            for col in ("slsk_user", "slsk_file", "slsk_name", "slsk_size", "slsk_state", "slsk_pct", "slsk_at"):
+                if col not in dg:
+                    _conn.execute(f"ALTER TABLE digital ADD COLUMN {col} TEXT")
             if "name" not in {r[1] for r in _conn.execute("PRAGMA table_info(digs)")}:
                 _conn.execute("ALTER TABLE digs ADD COLUMN name TEXT")
             if "master_bpm" not in {r[1] for r in _conn.execute("PRAGMA table_info(sets)")}:

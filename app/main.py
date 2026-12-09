@@ -787,7 +787,9 @@ def digital_list(uid: int):
     rows = db.q("SELECT * FROM digital WHERE user_id=? ORDER BY created_at DESC", (uid,))
     return [{**json.loads(r["summary"] or "{}"), "id": r["release_id"], "item_id": r["id"],
              "track_position": r["track_position"], "track_title": r["track_title"],
-             "track_artist": r["track_artist"], "status": r["status"], "saved_at": r["created_at"]} for r in rows]
+             "track_artist": r["track_artist"], "status": r["status"], "saved_at": r["created_at"],
+             "slsk": {"user": r["slsk_user"], "name": r["slsk_name"], "state": r["slsk_state"],
+                      "pct": float(r["slsk_pct"] or 0)} if r["slsk_user"] else None} for r in rows]
 
 
 @app.post("/api/users/{uid}/digital")
@@ -815,6 +817,150 @@ class DigitalStatus(BaseModel):
 def digital_status(uid: int, item_id: int, body: DigitalStatus):
     db.x("UPDATE digital SET status=? WHERE user_id=? AND id=?", (body.status, uid, item_id))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- Soulseek (slskd)
+class SlskCfg(BaseModel):
+    url: str | None = None
+    api_key: str | None = None
+    formats: list[str] | None = None
+    min_bitrate: int | None = None
+    auto_got: bool | None = None
+    free_only: bool | None = None
+
+
+@app.get("/api/users/{uid}/slskd")
+def slsk_get(uid: int):
+    from . import slsk
+    return slsk.public_cfg(slsk.get_cfg(uid))
+
+
+@app.put("/api/users/{uid}/slskd")
+def slsk_put(uid: int, body: SlskCfg):
+    from . import slsk
+    vals = body.model_dump(exclude_none=True)
+    if vals.get("api_key") == "":
+        vals.pop("api_key")          # blank field = keep the saved key
+    return slsk.public_cfg(slsk.set_cfg(uid, **vals))
+
+
+@app.post("/api/users/{uid}/slskd/test")
+def slsk_test(uid: int):
+    from . import slsk
+    try:
+        return slsk.test(slsk.get_cfg(uid))
+    except slsk.SlskError as e:
+        raise HTTPException(400, str(e))
+
+
+def _digital_item(uid, item_id):
+    r = db.q1("SELECT * FROM digital WHERE user_id=? AND id=?", (uid, item_id))
+    if not r:
+        raise HTTPException(404, "Not in your digital crate")
+    summ = json.loads(r["summary"] or "{}")
+    artist = r["track_artist"] or summ.get("artist") or ""
+    title = r["track_title"] or summ.get("title") or ""
+    if re.match(r"^(unknown artist|various)$", artist.strip(), re.I):
+        artist = summ.get("label") or ""
+    return r, artist, title
+
+
+class SlskSearch(BaseModel):
+    query: str | None = None
+    formats: list[str] | None = None
+    min_bitrate: int | None = None
+    free_only: bool | None = None
+
+
+@app.post("/api/users/{uid}/digital/{item_id}/slsk/search")
+def slsk_search(uid: int, item_id: int, body: SlskSearch):
+    from . import slsk
+    r, artist, title = _digital_item(uid, item_id)
+    cfg = slsk.get_cfg(uid)
+    for k in ("formats", "min_bitrate", "free_only"):
+        if getattr(body, k) is not None:
+            cfg[k] = getattr(body, k)
+    query = (body.query or f"{artist} {title}").strip()
+    return run_job(lambda p: {"query": query, "results": slsk.search(cfg, query, artist, title, progress=lambda m: p(0.5, m))})
+
+
+class SlskGet(BaseModel):
+    username: str
+    files: list[dict]        # [{filename, size, name?}]
+
+
+@app.post("/api/users/{uid}/digital/{item_id}/slsk/download")
+def slsk_download(uid: int, item_id: int, body: SlskGet):
+    from . import slsk
+    _digital_item(uid, item_id)
+    try:
+        slsk.enqueue(slsk.get_cfg(uid), body.username, body.files)
+    except slsk.SlskError as e:
+        raise HTTPException(400, str(e))
+    first = body.files[0]
+    label = first.get("name") or re.split(r"[\\/]", first["filename"])[-1]
+    if len(body.files) > 1:
+        label = f"{len(body.files)} files · {label}…"
+    db.x("UPDATE digital SET slsk_user=?, slsk_file=?, slsk_name=?, slsk_size=?, slsk_state='queued', slsk_pct='0', slsk_at=? "
+         "WHERE user_id=? AND id=?", (body.username, first["filename"], label, str(first.get("size") or ""), str(time.time()), uid, item_id))
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/digital/slsk/refresh")
+def slsk_refresh(uid: int):
+    """Update download progress for everything sent to Soulseek; optionally mark finished ones 'Got it'."""
+    from . import slsk
+    cfg = slsk.get_cfg(uid)
+    if not cfg.get("url"):
+        return {"updated": 0}
+    rows = db.q("SELECT * FROM digital WHERE user_id=? AND slsk_user IS NOT NULL AND slsk_state NOT IN ('done')", (uid,))
+    n = 0
+    for r in rows:
+        try:
+            state, pct = slsk.status(cfg, r["slsk_user"], r["slsk_file"])
+        except slsk.SlskError:
+            break
+        if state:
+            db.x("UPDATE digital SET slsk_state=?, slsk_pct=? WHERE id=?", (state, str(pct or 0), r["id"]))
+            if state == "done" and cfg.get("auto_got"):
+                db.x("UPDATE digital SET status='bought' WHERE id=?", (r["id"],))
+            n += 1
+    return {"updated": n}
+
+
+class SlskAuto(BaseModel):
+    item_ids: list[int] | None = None
+
+
+@app.post("/api/users/{uid}/digital/slsk/auto")
+def slsk_auto(uid: int, body: SlskAuto):
+    """Send the whole To-get list: best confident match per item, skipping anything unclear."""
+    from . import slsk
+    cfg = slsk.get_cfg(uid)
+    if not cfg.get("url"):
+        raise HTTPException(400, "Set up Soulseek in Settings first.")
+    rows = db.q("SELECT id FROM digital WHERE user_id=? AND status='want' AND slsk_user IS NULL", (uid,))
+    ids = [r["id"] for r in rows if not body.item_ids or r["id"] in body.item_ids]
+
+    def work(progress):
+        sent, skipped = [], []
+        for n, iid in enumerate(ids):
+            r, artist, title = _digital_item(uid, iid)
+            label = f"{artist} – {title}"
+            progress(n / max(len(ids), 1), f"{n + 1}/{len(ids)} · {label}")
+            try:
+                res = slsk.search(cfg, f"{artist} {title}", artist, title, timeout_s=15)
+            except slsk.SlskError as e:
+                skipped.append({"label": label, "why": str(e)}); continue
+            best = next((x for x in res if x["match"] >= 0.75), None)
+            if not best:
+                skipped.append({"label": label, "why": "no confident match"}); continue
+            slsk_download(uid, iid, SlskGet(username=best["username"], files=[best]))
+            sent.append({"label": label, "file": best["name"], "user": best["username"]})
+        progress(1.0, f"Sent {len(sent)} of {len(ids)}")
+        return {"sent": sent, "skipped": skipped}
+
+    return run_job(work)
 
 
 @app.get("/api/users/{uid}/digital/keys")

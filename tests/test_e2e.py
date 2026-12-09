@@ -1,4 +1,5 @@
 """End-to-end against the fake Discogs. Run: python -m pytest -q tests"""
+import json
 import os
 import sys
 import tempfile
@@ -522,3 +523,91 @@ def test_named_digs():
     assert c.get(f"/api/digs/{a['dig_id']}").json()["name"] is None
     c.delete(f"/api/digs/{b['dig_id']}")
     assert [d["id"] for d in c.get(f"/api/users/{uid}/digs").json()] == [a["dig_id"]]
+
+
+def test_soulseek(monkeypatch):
+    import httpx
+    from app import slsk
+    state = {"downloads": {}, "searches": 0, "keyok": True}
+    def h(req):
+        if req.headers.get("X-API-Key") != "k3y":
+            return httpx.Response(401)
+        p = req.url.path
+        if p == "/api/v0/application":
+            return httpx.Response(200, json={"version": {"full": "0.24.1"}, "server": {"isConnected": True}})
+        if p == "/api/v0/searches" and req.method == "POST":
+            state["searches"] += 1; state["q"] = json.loads(req.content)["searchText"]
+            return httpx.Response(200, json={"id": "s1", "isComplete": False})
+        if p == "/api/v0/searches/s1":
+            return httpx.Response(200, json={"id": "s1", "isComplete": True, "responseCount": 3})
+        if p == "/api/v0/searches/s1/responses":
+            return httpx.Response(200, json=[
+                {"username": "slowpoke", "hasFreeUploadSlot": False, "queueLength": 40, "uploadSpeed": 50000, "files": [
+                    {"filename": "@@music\\\\Hyper Go Go\\\\High (Jag Limbo Remix).flac", "size": 50_000_000, "extension": "flac", "length": 277}]},
+                {"username": "goodseed", "hasFreeUploadSlot": True, "queueLength": 0, "uploadSpeed": 5_000_000, "files": [
+                    {"filename": "@@m\\\\Hyper Go Go - High 2022\\\\02 High (Jag Limbo Remix).flac", "size": 48_000_000, "extension": "flac", "length": 277},
+                    {"filename": "@@m\\\\Hyper Go Go - High 2022\\\\cover.jpg", "size": 1000, "extension": "jpg"},
+                    {"filename": "@@m\\\\Hyper Go Go - High 2022\\\\02 High (Jag Limbo Remix).mp3", "size": 9_000_000, "extension": "mp3", "bitRate": 192}]},
+                {"username": "mp3guy", "hasFreeUploadSlot": True, "queueLength": 0, "uploadSpeed": 2_000_000, "files": [
+                    {"filename": "@@x\\\\Hyper Go Go\\\\High (Jag Limbo Remix) 320.mp3", "size": 11_000_000, "extension": "mp3", "bitRate": 320},
+                    {"filename": "@@x\\\\Other Artist\\\\Totally Different Song.mp3", "size": 8_000_000, "extension": "mp3", "bitRate": 320}]}])
+        if p.startswith("/api/v0/transfers/downloads/") and req.method == "POST":
+            user = p.rsplit("/", 1)[1]
+            state["downloads"][user] = json.loads(req.content)
+            return httpx.Response(201)
+        if p.startswith("/api/v0/transfers/downloads/"):
+            user = p.rsplit("/", 1)[1]
+            files = [{"filename": f["filename"], "state": "Completed, Succeeded", "percentComplete": 100} for f in state["downloads"].get(user, [])]
+            return httpx.Response(200, json={"username": user, "directories": [{"directory": "x", "files": files}]})
+        return httpx.Response(404)
+    monkeypatch.setattr(slsk, "transport", httpx.MockTransport(h))
+    monkeypatch.setattr(slsk.time, "sleep", lambda s: None)
+
+    u = c.post("/api/users", json={"name": "SL", "token": "sl"}).json(); uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    rid = fake_discogs.COLLECTION[0]
+    c.post(f"/api/users/{uid}/digital", json={"release_id": rid, "track_position": "A1", "track_title": "High (Jag Limbo Remix)", "track_artist": "Hyper Go Go"})
+    item = c.get(f"/api/users/{uid}/digital").json()[0]
+
+    # not configured -> clear error
+    r = c.post(f"/api/users/{uid}/digital/{item['item_id']}/slsk/search", json={}).json()
+    for _ in range(50):
+        j = c.get(f"/api/jobs/{r['id']}").json()
+        if j["status"] != "running": break
+        time.sleep(0.05)
+    assert j["status"] == "error" and "Settings" in j["error"]
+
+    cfg = c.put(f"/api/users/{uid}/slskd", json={"url": "dell:5030", "api_key": "wrong"}).json()
+    assert cfg["url"] == "http://dell:5030" and cfg["has_key"] and "api_key" not in cfg
+    assert c.post(f"/api/users/{uid}/slskd/test").status_code == 400
+    c.put(f"/api/users/{uid}/slskd", json={"api_key": "k3y"})
+    c.put(f"/api/users/{uid}/slskd", json={"api_key": ""})          # blank keeps the saved key
+    t = c.post(f"/api/users/{uid}/slskd/test").json()
+    assert t["ok"] and t["version"] == "0.24.1"
+
+    out = wait(c.post(f"/api/users/{uid}/digital/{item['item_id']}/slsk/search", json={}).json())
+    assert state["q"] == "Hyper Go Go High (Jag Limbo Remix)"
+    res = out["results"]
+    names = [(x["username"], x["ext"]) for x in res]
+    assert names[0] == ("goodseed", "flac"), names                    # FLAC, free slot, fast beats the slow queued FLAC
+    assert ("goodseed", "mp3") not in names                           # 192 kbps under the 320 minimum
+    assert not any(x["ext"] == "jpg" for x in res)
+    assert res[-1]["name"] == "Totally Different Song.mp3" and res[-1]["match"] < 0.5
+    # custom search: mp3 only, edited query
+    out2 = wait(c.post(f"/api/users/{uid}/digital/{item['item_id']}/slsk/search", json={"query": "jag limbo high", "formats": ["mp3"]}).json())
+    assert out2["query"] == "jag limbo high" and {x["ext"] for x in out2["results"]} == {"mp3"}
+
+    best = res[0]
+    assert c.post(f"/api/users/{uid}/digital/{item['item_id']}/slsk/download", json={"username": best["username"], "files": [best]}).json()["ok"]
+    assert state["downloads"]["goodseed"][0]["filename"].endswith("Jag Limbo Remix).flac")
+    d = c.get(f"/api/users/{uid}/digital").json()[0]
+    assert d["slsk"]["state"] == "queued" and d["slsk"]["user"] == "goodseed"
+    c.post(f"/api/users/{uid}/digital/slsk/refresh")
+    d = c.get(f"/api/users/{uid}/digital").json()[0]
+    assert d["slsk"]["state"] == "done" and d["status"] == "bought", "auto 'Got it' when finished"
+
+    # send all: second item gets auto-picked, a hopeless one is skipped
+    c.post(f"/api/users/{uid}/digital", json={"release_id": rid, "track_position": "B1", "track_title": "High (Jag Limbo Remix)", "track_artist": "Hyper Go Go"})
+    c.post(f"/api/users/{uid}/digital", json={"release_id": fake_discogs.COLLECTION[1], "track_position": "A1", "track_title": "Nothing Like This", "track_artist": "Nobody"})
+    out = wait(c.post(f"/api/users/{uid}/digital/slsk/auto", json={}).json())
+    assert len(out["sent"]) == 1 and len(out["skipped"]) == 1 and out["skipped"][0]["why"] == "no confident match"

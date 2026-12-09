@@ -72,6 +72,7 @@ function renderUserSel() {
 }
 
 async function onUser() {
+  state.slsk = null;
   store.set("uid", state.uid);
   state.crate = "me"; state.base = "collection"; state.styleSel = {};
   const u = state.users.find(u => u.id === state.uid);
@@ -1580,10 +1581,22 @@ const stores = q => [
   ["Bandcamp", `https://bandcamp.com/search?q=${q}`], ["Beatport", `https://www.beatport.com/search?q=${q}`],
   ["Juno", `https://www.junodownload.com/search/?q%5Ball%5D%5B%5D=${q}`], ["Traxsource", `https://www.traxsource.com/search?term=${q}`],
   ["Apple", `https://music.apple.com/us/search?term=${q}`], ["YouTube", `https://www.youtube.com/results?search_query=${q}`]];
-async function loadDigital() {
+async function loadDigital(refresh = true) {
+  if (!state.slsk) state.slsk = await api(`/api/users/${state.uid}/slskd`).catch(() => null);
+  $("#digSlskAll").classList.toggle("hidden", !state.slsk?.configured);
   digitalItems = await api(`/api/users/${state.uid}/digital`);
   renderDigital();
+  if (refresh && state.slsk?.configured && digitalItems.some(d => d.slsk && d.slsk.state !== "done")) {
+    await api(`/api/users/${state.uid}/digital/slsk/refresh`, { method: "POST" }).catch(() => {});
+    digitalItems = await api(`/api/users/${state.uid}/digital`);
+    renderDigital();
+  }
+  clearTimeout(skTimer);
+  if (digitalItems.some(d => d.slsk && ["queued", "downloading"].includes(d.slsk.state)))
+    skTimer = setTimeout(() => !$("#view-digital").classList.contains("hidden") && loadDigital(), 6000);
 }
+let skTimer = null;
+const skLabel = s => ({ queued: "queued", downloading: `${Math.round(s.pct)}%`, done: "downloaded", failed: "failed, try another" }[s.state] || s.state);
 function renderDigital() {
   const f = $("#digFilter").value.toLowerCase();
   const list = digitalItems.filter(d => (digSt === "all" || d.status === digSt) &&
@@ -1596,8 +1609,9 @@ function renderDigital() {
       ${thumbOr(d.thumb, d.label)}
       <div class="main"><b>${d.track_position ? `${esc(d.track_position)} · ${esc(d.track_title)}` : `${esc(d.title)} <span>(whole record)</span>`}</b>
         <span>${esc(who)}${d.track_position ? ` — from ${esc(d.title)}` : ""}</span>
-        <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div></div>
-      <div class="stores">${stores(q).map(([n, u]) => `<a href="${u}" target="_blank">${n}</a>`).join("")}</div>
+        <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div>
+        ${d.slsk ? `<div class="sk-pill ${d.slsk.state}" title="${esc(d.slsk.name)} from ${esc(d.slsk.user)}">⇣ ${skLabel(d.slsk)} · ${esc(d.slsk.user)} · ${esc(d.slsk.name)}</div>` : ""}</div>
+      <div class="stores">${state.slsk?.configured ? `<button class="slsk" data-a="slsk" title="Search Soulseek and send to slskd">⇣ Soulseek</button>` : ""}${stores(q).map(([n, u]) => `<a href="${u}" target="_blank">${n}</a>`).join("")}</div>
       <div class="acts"><button data-a="play" title="Play">▶</button>
         <button data-a="got" title="${d.status === "bought" ? "Move back to To get" : "Got it"}">${d.status === "bought" ? "↺" : "✓"}</button>
         <button data-a="rm" title="Remove">✕</button></div></div>`;
@@ -1609,6 +1623,7 @@ $("#digitalList").onclick = async e => {
   const b = e.target.closest("[data-a]"); if (!b) return;
   const d = digitalItems.find(x => x.item_id === Number(b.closest(".drow").dataset.item));
   if (b.dataset.a === "rm") { state.digital = (await api(`/api/users/${state.uid}/digital/${d.item_id}`, { method: "DELETE" })).keys; return loadDigital(); }
+  if (b.dataset.a === "slsk") return openSlsk(d);
   if (b.dataset.a === "got") { await api(`/api/users/${state.uid}/digital/${d.item_id}/status`, { method: "POST", body: { status: d.status === "bought" ? "want" : "bought" } }); return loadDigital(); }
   if (b.dataset.a === "play") {
     const rec = { ...d };
@@ -1617,6 +1632,95 @@ $("#digitalList").onclick = async e => {
     return t ? playTrack(rec, t) : play(rec);
   }
 };
+// ---- Soulseek (slskd on your other machine)
+const SK_FORMATS = ["flac", "wav", "aiff", "mp3"];
+let sk = { d: null, fmts: [], results: [] };
+function openSlsk(d) {
+  const who = d.track_artist || d.artist || "", what = d.track_title || d.title || "";
+  sk = { d, fmts: [...(state.slsk.formats || SK_FORMATS)], results: [] };
+  $("#skFor").textContent = `${who} — ${what}${d.track_position ? "" : " (whole record)"}`;
+  $("#skQ").value = `${/^(unknown artist|various)/i.test(who) ? (d.label || "") : who} ${what}`.replace(/\(\d+\)/g, "").replace(/\s+/g, " ").trim();
+  $("#skBr").value = String(state.slsk.min_bitrate ?? 320);
+  $("#skFree").checked = !!state.slsk.free_only;
+  renderSkFmt();
+  $("#skList").innerHTML = "";
+  $("#slskModal").classList.remove("hidden");
+  runSlsk();
+}
+function renderSkFmt() {
+  $("#skFmt").innerHTML = SK_FORMATS.map(f => `<button data-f="${f}" class="${sk.fmts.includes(f) ? "on" : ""}">${f.toUpperCase()}</button>`).join("");
+}
+$("#skFmt").onclick = e => {
+  const b = e.target.closest("[data-f]"); if (!b) return;
+  const f = b.dataset.f;
+  sk.fmts = sk.fmts.includes(f) ? sk.fmts.filter(x => x !== f) : SK_FORMATS.filter(x => sk.fmts.includes(x) || x === f);
+  if (!sk.fmts.length) sk.fmts = [f];
+  renderSkFmt();
+  if (sk.results.length) runSlsk();
+};
+const fmtSize = b => b ? (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.round(b / 1e3) + " KB") : "";
+const fmtLen = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
+const fmtSpeed = b => b ? (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : Math.round(b / 1e3) + " KB/s") : "";
+async function runSlsk() {
+  $("#skList").innerHTML = "";
+  try {
+    const job = await api(`/api/users/${state.uid}/digital/${sk.d.item_id}/slsk/search`, { method: "POST",
+      body: { query: $("#skQ").value, formats: sk.fmts, min_bitrate: Number($("#skBr").value), free_only: $("#skFree").checked } });
+    const r = await pollJob(job, $("#skBar"));
+    sk.results = r.results;
+    renderSlsk();
+  } catch (err) { $("#skList").innerHTML = `<p class="muted">⚠ ${esc(err.message)}</p>`; }
+}
+function renderSlsk() {
+  if (!sk.results.length) { $("#skList").innerHTML = `<p class="empty">Nothing on Soulseek matched. Try a shorter search (just the title, or the label + cat#), or allow more formats.</p>`; return; }
+  // group by user + folder so you can grab one file or the whole folder
+  const groups = [];
+  sk.results.forEach((f, i) => {
+    const key = f.username + "|" + f.folder;
+    let g = groups.find(x => x.key === key);
+    if (!g) groups.push(g = { key, f, files: [] });
+    g.files.push({ ...f, i });
+  });
+  $("#skList").innerHTML = groups.map((g, gi) => `<div class="skgroup">
+    <div class="skh"><b>${esc(g.f.username)}</b><span class="slot ${g.f.free_slot ? "free" : "busy"}">${g.f.free_slot ? "● free slot" : `○ queue ${g.f.queue ?? "?"}`}</span>
+      <span>${fmtSpeed(g.f.speed)}</span><span class="sp" title="${esc(g.f.folder)}">📁 ${esc(g.f.folder)}</span>
+      ${g.files.length > 1 ? `<button class="ghost sm" data-folder="${gi}">⇣ all ${g.files.length}</button>` : ""}</div>
+    ${g.files.map(f => `<div class="skf ${f.i === 0 ? "best" : ""}">
+      <span class="nm ${f.match < 0.5 ? "low" : ""}" title="${esc(f.filename)}">${f.i === 0 ? "★ " : ""}${esc(f.name)}</span>
+      <span class="fmt ${["flac", "wav", "aiff", "aif", "alac"].includes(f.ext) ? "ll" : ""}">${esc(f.ext)}${f.bitrate && !["flac", "wav", "aiff", "aif"].includes(f.ext) ? ` ${f.bitrate}` : f.bit_depth ? ` ${f.bit_depth}/${Math.round((f.sample_rate || 0) / 1000)}` : ""}</span>
+      <span class="mono hide-s">${fmtLen(f.length)}</span><span class="mono hide-s">${fmtSize(f.size)}</span>
+      <button data-get="${f.i}">⇣ Get</button></div>`).join("")}</div>`).join("");
+  sk.groups = groups;
+}
+$("#skList").onclick = async e => {
+  const one = e.target.closest("[data-get]"), all = e.target.closest("[data-folder]");
+  if (!one && !all) return;
+  const files = one ? [sk.results[Number(one.dataset.get)]] : sk.groups[Number(all.dataset.folder)].files;
+  const btn = one || all; btn.disabled = true; btn.textContent = "Sending…";
+  try {
+    await api(`/api/users/${state.uid}/digital/${sk.d.item_id}/slsk/download`, { method: "POST", body: { username: files[0].username, files } });
+    btn.textContent = "✓ Sent to slskd";
+    setTimeout(() => { $("#slskModal").classList.add("hidden"); loadDigital(); }, 700);
+  } catch (err) { btn.textContent = "⚠ " + err.message; }
+};
+$("#skGo").onclick = runSlsk;
+$("#skQ").onkeydown = e => { if (e.key === "Enter") runSlsk(); };
+$("#skBr").onchange = $("#skFree").onchange = () => sk.results.length && runSlsk();
+$("#skClose").onclick = () => $("#slskModal").classList.add("hidden");
+$("#slskModal").onclick = e => { if (e.target.id === "slskModal") $("#slskModal").classList.add("hidden"); };
+$("#digSlskAll").onclick = async () => {
+  const n = digitalItems.filter(d => d.status === "want" && !d.slsk).length;
+  if (!n) { $("#slskReport").classList.remove("hidden"); $("#slskReport").innerHTML = "Everything in To get has already been sent to Soulseek."; return; }
+  if (!confirm(`Search Soulseek for ${n} item${n > 1 ? "s" : ""} and send the confident matches (best by your format settings) to slskd? Anything unclear is skipped for you to pick by hand.`)) return;
+  try {
+    const r = await pollJob(await api(`/api/users/${state.uid}/digital/slsk/auto`, { method: "POST", body: {} }), $("#slskBar"));
+    $("#slskReport").classList.remove("hidden");
+    $("#slskReport").innerHTML = `<b>Sent ${r.sent.length}</b>${r.skipped.length ? ` · skipped ${r.skipped.length} (pick these with ⇣ Soulseek)` : ""}
+      ${r.skipped.length ? `<ul>${r.skipped.map(s => `<li>${esc(s.label)} — ${esc(s.why)}</li>`).join("")}</ul>` : ""}`;
+    loadDigital();
+  } catch (err) { $("#slskReport").classList.remove("hidden"); $("#slskReport").textContent = "⚠ " + err.message; }
+};
+
 $("#digCsv").onclick = () => {
   const rows = [["Artist", "Track", "Position", "Record", "Label", "Cat#", "Year", "Status", "Discogs"]].concat(digitalItems.map(d =>
     [d.track_artist || d.artist, d.track_title || "(whole record)", d.track_position, d.title, d.label, d.catno, d.year, d.status, d.uri]));
@@ -1891,6 +1995,15 @@ function renderSettings() {
     <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when there's no Apple preview (most vinyl-only records)</label></section>
   <section><h3>Formats</h3>
     <label class="check"><input type="checkbox" id="setVinyl" ${vinylOnly() ? "checked" : ""}> Vinyl only: the ♡ pressing picker shows vinyl pressings (other formats one tap away), and 🇺🇸 seller links filter to vinyl</label></section>
+  <section id="skSet"><h3>Soulseek</h3><p>Send tracks from your digital crate to <b>slskd</b> running on another machine (like your media server). Your own setting, not shared with friends.</p>
+    <div class="setrow"><label class="lblx">slskd address</label><input id="skUrl" placeholder="http://dell:5030" style="flex:1;min-width:220px"></div>
+    <div class="setrow"><label class="lblx">API key</label><input id="skKey" type="password" autocomplete="off" style="flex:1;min-width:220px"></div>
+    <div class="setrow"><label class="lblx">Formats</label><div class="skfmt" id="skSetFmt"></div><span class="hint" style="margin:0">Tap to allow; order of preference is FLAC → WAV → AIFF → MP3</span></div>
+    <div class="setrow"><label class="lblx">Lowest MP3</label><select id="skSetBr"><option value="0">any</option><option>192</option><option>256</option><option>320</option></select>
+      <label class="check" style="margin:0 0 0 12px"><input type="checkbox" id="skSetFree"> Only users with a free upload slot</label></div>
+    <label class="check"><input type="checkbox" id="skSetGot"> Mark as <b>Got it</b> when the download finishes</label>
+    <div class="setrow" style="margin-top:10px"><button id="skSave">Save</button><button class="ghost sm" id="skTest">Test connection</button><span id="skMsg" class="hint" style="margin:0"></span></div>
+    <p class="hint">In slskd's config, add an API key under <code>web → authentication → api_keys</code> with <code>role: readwrite</code>. Downloads land in slskd's own downloads folder.</p></section>
   <section><h3>Digging</h3>
     <label class="check"><input type="checkbox" id="setLoad" ${store.get("loadDetails", false) ? "checked" : ""}> Load ratings &amp; prices automatically after every dig (more Discogs calls)</label>
     <div class="setrow" style="margin-top:12px"><label class="lblx">Shown-before history</label><button class="ghost sm" id="setResetShown">Reset</button>
@@ -1906,6 +2019,20 @@ function renderSettings() {
       <span class="hint" style="margin:0">Deletes your sets, finds and digital crate here. Nothing on Discogs changes.</span></div>
     <p id="setMsg" class="hint"></p></section>`;
   api(`/api/users/${state.uid}/dismissed`).then(r => $("#hiddenCount").textContent = `${r.count} hidden`).catch(() => {});
+  api(`/api/users/${state.uid}/slskd`).then(c => {
+    state.slsk = c; skSetFmts = [...(c.formats || SK_FORMATS)];
+    $("#skUrl").value = c.url || ""; $("#skKey").placeholder = c.has_key ? "•••••• saved (paste to replace)" : "Paste your slskd API key";
+    $("#skSetBr").value = String(c.min_bitrate ?? 320); $("#skSetFree").checked = !!c.free_only; $("#skSetGot").checked = c.auto_got !== false;
+    renderSkSetFmt();
+  }).catch(() => {});
+}
+let skSetFmts = [];
+const renderSkSetFmt = () => $("#skSetFmt").innerHTML = SK_FORMATS.map(f => `<button data-sf="${f}" class="${skSetFmts.includes(f) ? "on" : ""}">${f.toUpperCase()}</button>`).join("");
+async function saveSlsk() {
+  state.slsk = await api(`/api/users/${state.uid}/slskd`, { method: "PUT", body: { url: $("#skUrl").value, api_key: $("#skKey").value,
+    formats: skSetFmts, min_bitrate: Number($("#skSetBr").value), free_only: $("#skSetFree").checked, auto_got: $("#skSetGot").checked } });
+  $("#skKey").value = ""; $("#skKey").placeholder = state.slsk.has_key ? "•••••• saved (paste to replace)" : "Paste your slskd API key";
+  $("#skUrl").value = state.slsk.url;
 }
 $("#settingsBody").onclick = async e => {
   const th = e.target.closest("[data-theme-id]");
@@ -1914,6 +2041,17 @@ $("#settingsBody").onclick = async e => {
   if (lb) { store.set("listen", lb.dataset.l); return renderSettings(); }
   const kb = e.target.closest("#keySeg button");
   if (kb) { store.set("keyNote", kb.dataset.k); return renderSettings(); }
+  const sf = e.target.closest("[data-sf]");
+  if (sf) { const f = sf.dataset.sf; skSetFmts = skSetFmts.includes(f) ? skSetFmts.filter(x => x !== f) : SK_FORMATS.filter(x => skSetFmts.includes(x) || x === f); if (!skSetFmts.length) skSetFmts = [f]; return renderSkSetFmt(); }
+  if (e.target.id === "skSave" || e.target.id === "skTest") {
+    const m = $("#skMsg");
+    try {
+      await saveSlsk(); m.textContent = "Saved.";
+      if (e.target.id === "skTest") { m.textContent = "Testing…"; const t = await api(`/api/users/${state.uid}/slskd/test`, { method: "POST" });
+        m.textContent = `✓ Connected to slskd ${t.version || ""}${t.connected === false ? " (but slskd isn't logged in to Soulseek right now)" : ""}`; }
+    } catch (err) { m.textContent = "⚠ " + err.message; }
+    return;
+  }
   const msg = t => $("#setMsg").textContent = t;
   try {
     if (e.target.id === "setResetShown") { await api(`/api/users/${state.uid}/shown`, { method: "DELETE" }); e.target.textContent = "✓ Reset"; }
