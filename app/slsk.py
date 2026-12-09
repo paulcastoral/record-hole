@@ -63,15 +63,23 @@ def _call(cfg, method, path, **kw):
             r = c.request(method, path, **kw)
     except httpx.HTTPError as e:
         raise SlskError(f"Couldn't reach slskd at {cfg['url']} ({type(e).__name__}). Is it running, and is the address right?")
-    if r.status_code in (401, 403):
-        raise SlskError("slskd refused the API key. Check it under Digital crate → ⚙ Soulseek (it needs readwrite permission).")
+    if r.status_code == 401:
+        raise SlskError("slskd refused the API key (401): it doesn't match a key slskd has loaded. Re-paste it here, and restart slskd after editing slskd.yml.")
+    if r.status_code == 403:
+        raise SlskError("slskd accepted the key but won't allow this (403): give the key role: readwrite in slskd.yml.")
     if r.status_code >= 400:
         raise SlskError(f"slskd said {r.status_code}: {r.text[:160]}")
     return r.json() if r.content else {}
 
 
 def test(cfg):
-    app = _call(cfg, "GET", "/application")
+    try:
+        app = _call(cfg, "GET", "/application")
+    except SlskError as e:
+        if "(403)" not in str(e):
+            raise
+        _call(cfg, "GET", "/transfers/downloads")     # some keys can't read /application but can do everything we need
+        return {"ok": True, "version": None, "connected": None}
     ver = app.get("version") if isinstance(app, dict) else None
     if isinstance(ver, dict):
         ver = ver.get("full") or ver.get("current")
