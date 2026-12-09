@@ -468,7 +468,9 @@ function rcardHTML(r, o = {}) {
         <div class="hw">
           <div><small>HAVE</small>${fmtNum(r.have)}</div>
           <div><small>WANT</small><span>${fmtNum(r.want)}${ratio != null ? ` · <span class="${ratio > 1 ? "hot" : ""}">${ratio.toFixed(1)}×</span>` : ""}</span></div>
-          ${r.lowest_price ? `<div><small>FROM</small>$${Number(r.lowest_price).toFixed(2)}${r.num_for_sale ? ` · ${r.num_for_sale} for sale` : ""}</div>` : ""}
+          ${r.lowest_price ? `<div><small>FROM</small><span>$${Number(r.lowest_price).toFixed(2)}${r.num_for_sale ? ` · ${r.num_for_sale} for sale` : ""}
+            <a class="usflag" href="https://www.discogs.com/sell/release/${r.id}?ships_from=United+States" target="_blank" rel="noopener"
+               title="See copies shipping from the US on Discogs (the API can't tell us seller locations)">🇺🇸</a></span></div>` : ""}
           ${r.rating ? `<div><small>RATED</small>★ ${Number(r.rating).toFixed(1)}</div>` : ""}
         </div>
         <div class="credits"><a class="credit" href="${esc(r.uri)}" target="_blank" title="${esc((r.reasons || []).join("\n"))}">Data provided by Discogs.</a>
