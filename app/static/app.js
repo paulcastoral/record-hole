@@ -1584,6 +1584,7 @@ const stores = q => [
 async function loadDigital(refresh = true) {
   if (!state.slsk) state.slsk = await api(`/api/users/${state.uid}/slskd`).catch(() => null);
   $("#digSlskAll").classList.toggle("hidden", !state.slsk?.configured);
+  $("#digSlskSetup").textContent = state.slsk?.configured ? "⚙ Soulseek" : "⇣ Set up Soulseek";
   digitalItems = await api(`/api/users/${state.uid}/digital`);
   renderDigital();
   if (refresh && state.slsk?.configured && digitalItems.some(d => d.slsk && d.slsk.state !== "done")) {
@@ -1995,15 +1996,6 @@ function renderSettings() {
     <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when there's no Apple preview (most vinyl-only records)</label></section>
   <section><h3>Formats</h3>
     <label class="check"><input type="checkbox" id="setVinyl" ${vinylOnly() ? "checked" : ""}> Vinyl only: the ♡ pressing picker shows vinyl pressings (other formats one tap away), and 🇺🇸 seller links filter to vinyl</label></section>
-  <section id="skSet"><h3>Soulseek</h3><p>Send tracks from your digital crate to <b>slskd</b> running on another machine (like your media server). Your own setting, not shared with friends.</p>
-    <div class="setrow"><label class="lblx">slskd address</label><input id="skUrl" placeholder="http://dell:5030" style="flex:1;min-width:220px"></div>
-    <div class="setrow"><label class="lblx">API key</label><input id="skKey" type="password" autocomplete="off" style="flex:1;min-width:220px"></div>
-    <div class="setrow"><label class="lblx">Formats</label><div class="skfmt" id="skSetFmt"></div><span class="hint" style="margin:0">Tap to allow; order of preference is FLAC → WAV → AIFF → MP3</span></div>
-    <div class="setrow"><label class="lblx">Lowest MP3</label><select id="skSetBr"><option value="0">any</option><option>192</option><option>256</option><option>320</option></select>
-      <label class="check" style="margin:0 0 0 12px"><input type="checkbox" id="skSetFree"> Only users with a free upload slot</label></div>
-    <label class="check"><input type="checkbox" id="skSetGot"> Mark as <b>Got it</b> when the download finishes</label>
-    <div class="setrow" style="margin-top:10px"><button id="skSave">Save</button><button class="ghost sm" id="skTest">Test connection</button><span id="skMsg" class="hint" style="margin:0"></span></div>
-    <p class="hint">In slskd's config, add an API key under <code>web → authentication → api_keys</code> with <code>role: readwrite</code>. Downloads land in slskd's own downloads folder.</p></section>
   <section><h3>Digging</h3>
     <label class="check"><input type="checkbox" id="setLoad" ${store.get("loadDetails", false) ? "checked" : ""}> Load ratings &amp; prices automatically after every dig (more Discogs calls)</label>
     <div class="setrow" style="margin-top:12px"><label class="lblx">Shown-before history</label><button class="ghost sm" id="setResetShown">Reset</button>
@@ -2019,6 +2011,17 @@ function renderSettings() {
       <span class="hint" style="margin:0">Deletes your sets, finds and digital crate here. Nothing on Discogs changes.</span></div>
     <p id="setMsg" class="hint"></p></section>`;
   api(`/api/users/${state.uid}/dismissed`).then(r => $("#hiddenCount").textContent = `${r.count} hidden`).catch(() => {});
+}
+function renderSkSetup() {
+  $("#skSetPanel").innerHTML = `<div id="skSet"><p class="hint" style="margin:0 0 10px">Send tracks from your digital crate to <b>slskd</b> on another machine (like your media server). Your own setting, not shared with friends.</p>
+    <div class="setrow"><label class="lblx">slskd address</label><input id="skUrl" placeholder="http://dell:5030" style="flex:1;min-width:220px"></div>
+    <div class="setrow"><label class="lblx">API key</label><input id="skKey" type="password" autocomplete="off" style="flex:1;min-width:220px"></div>
+    <div class="setrow"><label class="lblx">Formats</label><div class="skfmt" id="skSetFmt"></div><span class="hint" style="margin:0">Tap to allow; order of preference is FLAC → WAV → AIFF → MP3</span></div>
+    <div class="setrow"><label class="lblx">Lowest MP3</label><select id="skSetBr"><option value="0">any</option><option>192</option><option>256</option><option>320</option></select>
+      <label class="check" style="margin:0 0 0 12px"><input type="checkbox" id="skSetFree"> Only users with a free upload slot</label></div>
+    <label class="check"><input type="checkbox" id="skSetGot"> Mark as <b>Got it</b> when the download finishes</label>
+    <div class="setrow" style="margin-top:10px"><button id="skSave">Save</button><button class="ghost sm" id="skTest">Test connection</button><span id="skMsg" class="hint" style="margin:0"></span></div>
+    <p class="hint">In slskd's config, add an API key under <code>web → authentication → api_keys</code> with <code>role: readwrite</code>. Downloads land in slskd's own downloads folder.</p></div>`;
   api(`/api/users/${state.uid}/slskd`).then(c => {
     state.slsk = c; skSetFmts = [...(c.formats || SK_FORMATS)];
     $("#skUrl").value = c.url || ""; $("#skKey").placeholder = c.has_key ? "•••••• saved (paste to replace)" : "Paste your slskd API key";
@@ -2026,7 +2029,21 @@ function renderSettings() {
     renderSkSetFmt();
   }).catch(() => {});
 }
+$("#digSlskSetup").onclick = () => { const p = $("#skSetPanel"); p.classList.toggle("hidden"); if (!p.classList.contains("hidden")) renderSkSetup(); };
 let skSetFmts = [];
+$("#skSetPanel").onclick = async e => {
+  const sf = e.target.closest("[data-sf]");
+  if (sf) { const f = sf.dataset.sf; skSetFmts = skSetFmts.includes(f) ? skSetFmts.filter(x => x !== f) : SK_FORMATS.filter(x => skSetFmts.includes(x) || x === f); if (!skSetFmts.length) skSetFmts = [f]; return renderSkSetFmt(); }
+  if (e.target.id === "skSave" || e.target.id === "skTest") {
+    const m = $("#skMsg");
+    try {
+      await saveSlsk(); m.textContent = "Saved."; loadDigital(false);
+      if (e.target.id === "skTest") { m.textContent = "Testing…"; const t = await api(`/api/users/${state.uid}/slskd/test`, { method: "POST" });
+        m.textContent = `✓ Connected to slskd ${t.version || ""}${t.connected === false ? " (but slskd isn't logged in to Soulseek right now)" : ""}`; }
+    } catch (err) { m.textContent = "⚠ " + err.message; }
+    return;
+  }
+};
 const renderSkSetFmt = () => $("#skSetFmt").innerHTML = SK_FORMATS.map(f => `<button data-sf="${f}" class="${skSetFmts.includes(f) ? "on" : ""}">${f.toUpperCase()}</button>`).join("");
 async function saveSlsk() {
   state.slsk = await api(`/api/users/${state.uid}/slskd`, { method: "PUT", body: { url: $("#skUrl").value, api_key: $("#skKey").value,
@@ -2041,17 +2058,6 @@ $("#settingsBody").onclick = async e => {
   if (lb) { store.set("listen", lb.dataset.l); return renderSettings(); }
   const kb = e.target.closest("#keySeg button");
   if (kb) { store.set("keyNote", kb.dataset.k); return renderSettings(); }
-  const sf = e.target.closest("[data-sf]");
-  if (sf) { const f = sf.dataset.sf; skSetFmts = skSetFmts.includes(f) ? skSetFmts.filter(x => x !== f) : SK_FORMATS.filter(x => skSetFmts.includes(x) || x === f); if (!skSetFmts.length) skSetFmts = [f]; return renderSkSetFmt(); }
-  if (e.target.id === "skSave" || e.target.id === "skTest") {
-    const m = $("#skMsg");
-    try {
-      await saveSlsk(); m.textContent = "Saved.";
-      if (e.target.id === "skTest") { m.textContent = "Testing…"; const t = await api(`/api/users/${state.uid}/slskd/test`, { method: "POST" });
-        m.textContent = `✓ Connected to slskd ${t.version || ""}${t.connected === false ? " (but slskd isn't logged in to Soulseek right now)" : ""}`; }
-    } catch (err) { m.textContent = "⚠ " + err.message; }
-    return;
-  }
   const msg = t => $("#setMsg").textContent = t;
   try {
     if (e.target.id === "setResetShown") { await api(`/api/users/${state.uid}/shown`, { method: "DELETE" }); e.target.textContent = "✓ Reset"; }

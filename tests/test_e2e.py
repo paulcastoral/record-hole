@@ -575,7 +575,7 @@ def test_soulseek(monkeypatch):
         j = c.get(f"/api/jobs/{r['id']}").json()
         if j["status"] != "running": break
         time.sleep(0.05)
-    assert j["status"] == "error" and "Settings" in j["error"]
+    assert j["status"] == "error" and "Soulseek" in j["error"]
 
     cfg = c.put(f"/api/users/{uid}/slskd", json={"url": "dell:5030", "api_key": "wrong"}).json()
     assert cfg["url"] == "http://dell:5030" and cfg["has_key"] and "api_key" not in cfg

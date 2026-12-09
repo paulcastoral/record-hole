@@ -938,7 +938,7 @@ def slsk_auto(uid: int, body: SlskAuto):
     from . import slsk
     cfg = slsk.get_cfg(uid)
     if not cfg.get("url"):
-        raise HTTPException(400, "Set up Soulseek in Settings first.")
+        raise HTTPException(400, "Set up Soulseek first (Digital crate → ⇣ Set up Soulseek).")
     rows = db.q("SELECT id FROM digital WHERE user_id=? AND status='want' AND slsk_user IS NULL", (uid,))
     ids = [r["id"] for r in rows if not body.item_ids or r["id"] in body.item_ids]
 

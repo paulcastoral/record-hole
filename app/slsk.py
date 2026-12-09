@@ -52,7 +52,7 @@ def public_cfg(cfg):
 # ------------------------------------------------------------------ API
 def _client(cfg):
     if not cfg.get("url"):
-        raise SlskError("Soulseek isn't set up yet: add slskd's address in Settings → Soulseek.")
+        raise SlskError("Soulseek isn't set up yet: add slskd's address under Digital crate → ⚙ Soulseek.")
     headers = {"X-API-Key": cfg["api_key"]} if cfg.get("api_key") else {}
     return httpx.Client(base_url=cfg["url"] + "/api/v0", headers=headers, timeout=20, transport=transport)
 
@@ -64,7 +64,7 @@ def _call(cfg, method, path, **kw):
     except httpx.HTTPError as e:
         raise SlskError(f"Couldn't reach slskd at {cfg['url']} ({type(e).__name__}). Is it running, and is the address right?")
     if r.status_code in (401, 403):
-        raise SlskError("slskd refused the API key. Check it in Settings → Soulseek (it needs readwrite permission).")
+        raise SlskError("slskd refused the API key. Check it under Digital crate → ⚙ Soulseek (it needs readwrite permission).")
     if r.status_code >= 400:
         raise SlskError(f"slskd said {r.status_code}: {r.text[:160]}")
     return r.json() if r.content else {}

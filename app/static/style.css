@@ -688,3 +688,4 @@ a.brand { text-decoration: none; color: var(--ink); }
 .slskreport { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; font-size: 13px; }
 .slskreport ul { margin: 4px 0 0; padding-left: 18px; color: var(--muted); }
 @media (max-width: 720px) { .skf { grid-template-columns: 1fr auto auto; } .skf .hide-s { display: none; } }
+.sksetpanel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; max-width: 980px; }
