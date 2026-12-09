@@ -477,8 +477,8 @@ function rcardHTML(r, o = {}) {
     </div>
     ${o.sheet && r.tracklist === undefined ? `<div class="tracks"><p class="muted">Loading tracks…</p></div>` : tracksHTML(o.sheet ? { ...r, _allTracks: true, lean: false } : r)}
     <div class="ractions">
-      <button class="listen" data-act="play">▶ Listen</button>
       <button class="digfrom" data-act="digfrom">⛏ Dig from this</button>
+      <button class="icon" data-act="play" title="Play all tracks">▶</button>
       ${o.owned ? `<span class="ownpill" title="In your collection">✓ In your collection</span>` : `<button class="icon ${loved ? "loved" : ""}" data-act="love" title="Discogs wantlist: ${o.kind === "want" ? "remove or re-add" : "pick a pressing"}">${loved ? "♥" : "♡"}</button>`}
       <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Digital crate (local, not Discogs)">${state.digital[r.id + ":"] ? "◆" : "◇"}</button>
       <button class="icon" data-act="set" title="Add to a set">＋</button>
@@ -1097,8 +1097,17 @@ const listenSrc = () => store.get("listen", "youtube");
 
 function trackQueue(r) {
   const tl = r.tracklist || [];
-  if (tl.length) return tl.map(t => ({ pos: t.position, title: `${t.position} ${t.title}`, track: t.title,
-    artist: t.artist || r.artist, dur: t.duration, id: t.video ? ytId(t.video) : null }));
+  if (tl.length) return tl.map(t => {
+    let artist = t.artist || r.artist, track = t.title;
+    const genericTitle = /^(untitled|unknown|no title|track ?\d*|side ?[a-d]|[a-d]\d?|-)?( \d+)?$/i.test((t.title || "").trim());
+    const genericArtist = /^(unknown artist|various|no artist|anonymous|unknown)$/i.test((artist || "").trim());
+    // White labels and edits: search by what's actually on the label instead of "Unknown Artist – Untitled".
+    if (genericTitle || genericArtist) {
+      track = [r.title, genericTitle ? `${t.title || ""} ${t.position}` : t.title].join(" ").replace(/\s+/g, " ").trim();
+      artist = genericArtist ? (r.label || "") : artist;
+    }
+    return { pos: t.position, title: `${t.position} ${t.title}`, track, artist, dur: t.duration, id: t.video ? ytId(t.video) : null };
+  });
   return (r.videos || []).map(v => ({ title: v.title, id: ytId(v.uri) })).filter(q => q.id);
 }
 

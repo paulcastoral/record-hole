@@ -558,3 +558,46 @@ body.docked #player .pmedia iframe, body.docked #player #ytHost { width: 100% !i
 
 #pPlay.busy { animation: rhpulse 1s ease-in-out infinite; }
 @keyframes rhpulse { 50% { opacity: .55; } }
+
+/* ---------- v15: tighter record pop-up + docked player ---------- */
+.ractions .digfrom { flex: 1; }
+.ractions .icon { min-width: 40px; }
+.sheet.rec { width: min(640px, 96vw); }
+.sheetcard { padding: 14px; gap: 8px; }
+.sheetcard .rtop { gap: 14px; }
+.sheetcard .rthumb { width: 132px; height: 132px; }
+.sheetcard .rinfo .artist { font-size: 13px; }
+.sheetcard .rinfo h4 { font-size: 19px; margin: 0 0 2px; padding-right: 36px; }
+.sheetcard .tags { margin-top: 5px; }
+.sheetcard .hw { gap: 22px; margin-top: 6px; padding-top: 5px; }
+.sheetcard .hw div { font-size: 12px; }
+.sheetcard .credits { margin-top: 2px; }
+.sheetcard .tracks { margin-top: 2px; padding-top: 4px; }
+.sheetcard .tracks .trk { padding: 3px 4px; font-size: 13.5px; }
+.sheetcard .ractions button { padding: 6px 10px; }
+.sheetcard .closex { right: 10px; top: 10px; }
+/* docked player: slimmer */
+.pslot #pMain { margin-top: 4px; padding: 8px 10px; gap: 2px; }
+.pslot #pMain .prow { gap: 10px; }
+.pslot #pMain .prow img { width: 36px; height: 36px; }
+.pslot #pMain .pinfo b { font-size: 13.5px; }
+.pslot #pMain .pinfo span { font-size: 11.5px; }
+.pslot #pMain .pctl { gap: 4px; }
+.pslot #pMain .pctl button { padding: 4px 9px; font-size: 13px; }
+.pslot #pMain .pp { width: 34px; height: 34px; }
+.pslot #pMain .pitch { grid-template-columns: 92px 1fr; gap: 6px 12px; padding: 6px 0 2px; }
+.pslot #pMain .pbpm b { font-size: 19px; }
+.pslot #pMain .pbpm span { font-size: 12px; }
+.pslot #pMain .pbpm small { font-size: 10.5px; }
+.pslot #pMain #pDetect { padding: 2px 8px; font-size: 11.5px; }
+.pslot #pMain .pfader .row { gap: 6px; }
+.pslot #pMain .pfader .row button { padding: 0 8px; }
+.pslot #pMain .pfader b { min-width: 52px; font-size: 13px; }
+.pslot #pMain .pfader .seg { margin-top: 4px; }
+.pslot #pMain .pfader .seg button { padding: 3px 2px; font-size: 12px; }
+.pslot #pMain .pitch .pbtns { grid-column: 2; gap: 6px; }
+.pslot #pMain .pbtns button { padding: 3px 10px; font-size: 12.5px; }
+.pslot #pMain .pnote { font-size: 11px; }
+.pslot #pMain .pbar { font-size: 11px; gap: 8px; }
+.hw { gap: 6px 18px; flex-wrap: wrap; }
+.hw div { white-space: nowrap; font-size: 12.5px; }
