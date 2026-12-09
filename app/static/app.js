@@ -1,0 +1,1739 @@
+// Record Hole frontend — no build step, plain JS.
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem("recordhole." + k)) ?? d; } catch { return d; } },
+                set: (k, v) => { try { localStorage.setItem("recordhole." + k, JSON.stringify(v)); } catch {} } };
+
+const state = {
+  users: [], uid: null, view: "dig",
+  crate: "me", base: "collection", styleSel: {},     // style -> "keep" | "drop"
+  dig: null, resStyle: "All",
+  libKind: "collection", lib: [], sets: [], setId: null, set: null, selRow: null, sideTab: "next",
+  wants: new Set(), digital: {},
+};
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts,
+    body: opts.body ? JSON.stringify(opts.body) : undefined });
+  if (!r.ok) {
+    let msg = r.statusText;
+    try { msg = (await r.json()).detail || msg; } catch {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+function progressBar(el, p, msg) {
+  el.classList.remove("hidden");
+  $("div", el).style.width = `${Math.round(p * 100)}%`;
+  $("span", el).textContent = msg;
+}
+
+async function pollJob(job, bar) {
+  while (true) {
+    const j = await api(`/api/jobs/${job.id}`);
+    progressBar(bar, j.progress, j.message);
+    if (j.status === "done") { setTimeout(() => bar.classList.add("hidden"), 1200); return j.result; }
+    if (j.status === "error") { progressBar(bar, 1, "⚠ " + j.error); throw new Error(j.error); }
+    await new Promise(r => setTimeout(r, 900));
+  }
+}
+const initials = s => (String(s || "?").replace(/[^A-Za-z0-9 ]/g, " ").trim().split(/\s+/).slice(0, 2).map(w => w[0]).join("") || "?").toUpperCase();
+const thumbOr = (src, label, cls = "") => src ? `<img src="${esc(src)}" alt="" class="${cls}">` : `<div class="noimg ini ${cls}">${esc(initials(label))}</div>`;
+// BPM/key badge. "~" = analyzed but not confirmed by a person yet. Click to open the BPM & KEY dialog.
+const keyed = (t, rid, compact) => {
+  const attrs = rid ? ` data-meta-rid="${rid}" data-meta-pos="${esc(t.position)}" title="BPM & key: click to edit or analyze"` : "";
+  if (!t.bpm && !t.key) return `<span class="keyed no meta-l"${attrs}>${compact ? "◌ key" : "◌ Not keyed"}</span>`;
+  const un = (t.bpm && t.bpm_ok === false) || (t.key && t.key_ok === false);
+  return `<span class="keyed meta-l ${un ? "un" : ""}"${attrs}>${un ? "~" : ""}${[t.bpm, fmtKey(t.key)].filter(Boolean).map(esc).join(" · ")}</span>`;
+};
+// Clickable artist / label names. Without an id we look the name up on Discogs when clicked.
+const entLink = (kind, id, name) => `<a class="ent-l" data-ek="${kind}" data-eid="${id || ""}" data-en="${esc(name)}" title="Open ${kind} page">${esc(name)}</a>`;
+const artistLinks = r => (r.artists?.length ? r.artists : (r.artist || "").split(", ").filter(Boolean).map(n => ({ name: n })))
+  .map(a => entLink("artist", a.id, a.name)).join(", ") || esc(r.artist || "");
+const mainLabel = r => r.labels?.[0] || (r.label ? { id: null, name: r.label } : null);
+const labelLink = r => { const l = mainLabel(r); return l ? entLink("label", l.id, l.name) : ""; };
+const fmtNum = n => n == null ? "—" : n >= 10000 ? (n / 1000).toFixed(1) + "k" : n.toLocaleString();
+const ago = t => t ? new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "never";
+
+// ---------------------------------------------------------------- users
+async function loadUsers() {
+  state.users = await api("/api/users");
+  renderUserSel();
+  if (!state.users.length) return show("setup");
+  state.uid = store.get("uid") || state.users[0].id;
+  if (!state.users.find(u => u.id === state.uid)) state.uid = state.users[0].id;
+  $("#userSel").value = state.uid;
+  await onUser();
+}
+function renderUserSel() {
+  $("#userSel").innerHTML = state.users.map(u => `<option value="${u.id}">${esc(u.name)}</option>`).join("");
+}
+
+async function onUser() {
+  store.set("uid", state.uid);
+  state.crate = "me"; state.base = "collection"; state.styleSel = {};
+  const u = state.users.find(u => u.id === state.uid);
+  if (u && !u.last_sync) runSync();
+  const wants = await api(`/api/users/${state.uid}/library?kind=want`);
+  state.wants = new Set(wants.map(w => w.id));
+  state.digital = await api(`/api/users/${state.uid}/digital/keys`);
+  await buildCrateSel();
+  await refreshBase();
+  await loadPastDigs();
+  show(state.view === "setup" ? "dig" : state.view);
+}
+
+async function runSync() {
+  try {
+    const job = await api(`/api/users/${state.uid}/sync`, { method: "POST" });
+    await pollJob(job, $("#syncBar"));
+    state.users = await api("/api/users");
+    renderUserSel(); $("#userSel").value = state.uid;
+    await onUser();
+  } catch (e) { console.error(e); }
+}
+
+$("#userSel").onchange = e => { state.uid = Number(e.target.value); onUser(); };
+$("#syncBtn").onclick = runSync;
+$("#syncBtn2").onclick = runSync;
+$("#addUserBtn").onclick = () => show("setup");
+$("#cancelUser").onclick = () => state.users.length ? show("dig") : null;
+$("#saveUser").onclick = async () => {
+  $("#setupErr").textContent = "";
+  try {
+    const u = await api("/api/users", { method: "POST", body: { name: $("#newName").value, token: $("#newToken").value } });
+    $("#newName").value = $("#newToken").value = "";
+    store.set("uid", u.id);
+    state.view = "dig";
+    await loadUsers();
+  } catch (e) { $("#setupErr").textContent = e.message; }
+};
+
+// ---------------------------------------------------------------- views
+function show(view) {
+  state.view = view;
+  $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== `view-${view}`));
+  $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
+  if (view === "library") loadLibrary();
+  if (view === "sets") loadSets();
+  if (view === "digital") loadDigital();
+  if (view === "settings") renderSettings();
+  if (view === "dig" && state.dig) renderResults();   // pick up notation/theme changes
+  if (view === "search") $("#sQ").focus();
+}
+$$("nav button").forEach(b => b.onclick = () => state.uid && show(b.dataset.view));
+
+// ---------------------------------------------------------------- dig sidebar
+async function buildCrateSel() {
+  const me = state.users.find(u => u.id === state.uid);
+  const others = state.users.filter(u => u.id !== state.uid);
+  const loaded = store.get("crates", []);
+  $("#crateSel").innerHTML = `<option value="me">Yours (${esc(me?.username || "")})</option>` +
+    others.map(f => `<option value="u:${f.id}">${esc(f.name)}'s crate</option>`).join("") +
+    loaded.map(n => `<option value="d:${esc(n)}">${esc(n)} (Discogs)</option>`).join("") +
+    `<option value="other">Another Discogs collector…</option>`;
+  $("#crateSel").value = state.crate;
+  const folders = await api(`/api/users/${state.uid}/folders`);
+  const fo = folders.map(f => `<option value="${f.folder_id}">${esc(f.name)} (${f.count})</option>`).join("");
+  $("#folderOnly").innerHTML = `<option value="">All folders</option>` + fo;
+  $("#folderEx").innerHTML = `<option value="">None</option>` + fo;
+  // one-record picker
+  const coll = await api(`/api/users/${state.uid}/library?kind=collection`);
+  state.collCache = coll;
+  $("#oneList").innerHTML = coll.map(r => `<option value="${esc(r.artist)} — ${esc(r.title)} [${r.id}]">`).join("");
+}
+
+$("#crateSel").onchange = async e => {
+  const v = e.target.value;
+  $("#otherRow").classList.toggle("hidden", v !== "other");
+  if (v === "other") return $("#otherUser").focus();
+  state.crate = v; state.styleSel = {};
+  await refreshBase();
+};
+$("#loadCrate").onclick = async () => {
+  const name = $("#otherUser").value.trim(); if (!name) return;
+  try {
+    const job = await api(`/api/users/${state.uid}/crates`, { method: "POST", body: { username: name } });
+    await pollJob(job, $("#digBar"));
+    store.set("crates", [...new Set([...store.get("crates", []), name])]);
+    state.crate = "d:" + name;
+    $("#otherRow").classList.add("hidden");
+    await buildCrateSel(); await refreshBase();
+  } catch (e) { /* message shown in bar */ }
+};
+
+$$("#baseSeg button").forEach(b => b.onclick = async () => {
+  $$("#baseSeg button").forEach(x => x.classList.toggle("on", x === b));
+  $("#oneRow").classList.toggle("hidden", b.dataset.base !== "one");
+  if (b.dataset.base === "one") return $("#oneRec").focus();
+  state.base = b.dataset.base; state.styleSel = {};
+  await refreshBase();
+});
+$("#oneRec").onchange = async () => {
+  const m = $("#oneRec").value.match(/\[(\d+)\]$/);
+  if (m) { state.base = `release:${m[1]}`; await refreshBase(); }
+};
+// ---- narrowing: everything counts live against the base records ("37 of 517")
+state.lo = { records: new Map(), artists: new Map(), labels: new Map() };
+function resetNarrow() {
+  state.styleSel = {}; state.lo = { records: new Map(), artists: new Map(), labels: new Map() };
+  ["#baseText", "#yFrom", "#yTo", "#addedSince"].forEach(x => $(x).value = "");
+  $("#fmtSel").value = "Any"; $("#folderOnly").value = ""; $("#folderEx").value = "";
+}
+function narrowParams() {
+  const keep = Object.keys(state.styleSel).filter(k => state.styleSel[k] === "keep");
+  const drop = Object.keys(state.styleSel).filter(k => state.styleSel[k] === "drop");
+  const own = state.crate === "me";
+  return { keep, drop, text: $("#baseText").value.trim(), year_from: Number($("#yFrom").value) || null, year_to: Number($("#yTo").value) || null,
+    format: $("#fmtSel").value, folder_only: own ? Number($("#folderOnly").value) || null : null,
+    folder_exclude: own ? Number($("#folderEx").value) || null : null, added_since: own ? $("#addedSince").value || null : null,
+    leave_out_records: [...state.lo.records.keys()], leave_out_artists: [...state.lo.artists.keys()], leave_out_labels: [...state.lo.labels.keys()] };
+}
+function narrowedRecords() {
+  const p = narrowParams(), recs = state.baseInfo?.records || [];
+  const keep = new Set(p.keep), drop = new Set(p.drop), t = p.text.toLowerCase();
+  return recs.filter(r => {
+    const st = new Set(r.styles);
+    if (keep.size && ![...keep].some(x => st.has(x))) return false;
+    if (drop.size && [...drop].some(x => st.has(x))) return false;
+    if (t && ![r.title, ...r.artists.map(a => a.name), ...r.labels.map(l => l.name)].join(" ").toLowerCase().includes(t)) return false;
+    if (p.year_from && (!r.year || r.year < p.year_from)) return false;
+    if (p.year_to && (!r.year || r.year > p.year_to)) return false;
+    if (p.format && p.format !== "Any" && !r.formats.includes(p.format)) return false;
+    if (p.folder_only && r.folder !== p.folder_only) return false;
+    if (p.folder_exclude && r.folder === p.folder_exclude) return false;
+    if (p.added_since && (r.added || "") < p.added_since) return false;
+    if (state.lo.records.has(r.id) || r.artists.some(a => state.lo.artists.has(a.id)) || r.labels.some(l => state.lo.labels.has(l.id))) return false;
+    return true;
+  });
+}
+function updateCount() {
+  const total = state.baseInfo?.records?.length || 0, n = narrowedRecords().length;
+  const narrowed = n !== total;
+  $("#baseCount").textContent = narrowed ? `${n} of ${total}` : `all ${total}`;
+  $("#baseCount").classList.toggle("err", narrowed && n === 0);
+  $("#clearBase").classList.toggle("hidden", !narrowed);
+  const lo = [...[...state.lo.records].map(([id, n]) => ["records", id, n]), ...[...state.lo.artists].map(([id, n]) => ["artists", id, n]), ...[...state.lo.labels].map(([id, n]) => ["labels", id, n])];
+  $("#loChips").innerHTML = lo.map(([k, id, n]) => `<span class="tag" data-k="${k}" data-id="${id}" title="Put back">✕ ${esc(n)}</span>`).join("");
+}
+["#baseText", "#yFrom", "#yTo", "#addedSince"].forEach(x => $(x).addEventListener("input", updateCount));
+["#fmtSel", "#folderOnly", "#folderEx"].forEach(x => $(x).addEventListener("change", updateCount));
+$("#clearBase").onclick = () => { resetNarrow(); renderStyleChips(); };
+$("#loChips").onclick = e => { const t = e.target.closest(".tag"); if (t) { state.lo[t.dataset.k].delete(Number(t.dataset.id)); updateCount(); } };
+
+// ---- browse the crate (leave things out)
+let brTab = "records";
+$("#browseBtn").onclick = () => { $("#browseModal").classList.remove("hidden"); $("#brQ").value = ""; renderBrowse(); $("#brQ").focus(); };
+$("#brClose").onclick = () => $("#browseModal").classList.add("hidden");
+$("#browseModal").onclick = e => { if (e.target.id === "browseModal") $("#browseModal").classList.add("hidden"); };
+$$("#brTabs button").forEach(b => b.onclick = () => { brTab = b.dataset.t; $$("#brTabs button").forEach(x => x.classList.toggle("on", x === b)); renderBrowse(); });
+$("#brQ").oninput = () => renderBrowse();
+function renderBrowse() {
+  const recs = state.baseInfo?.records || [], q = $("#brQ").value.toLowerCase();
+  let rows;
+  if (brTab === "records") {
+    rows = recs.filter(r => !q || [r.title, ...r.artists.map(a => a.name), ...r.labels.map(l => l.name)].join(" ").toLowerCase().includes(q)).slice(0, 400)
+      .map(r => ({ id: r.id, name: `${r.artists.map(a => a.name).join(", ")} — ${r.title}`, sub: [r.labels[0]?.name, r.year].filter(Boolean).join(" · "), thumb: r.thumb, label: r.labels[0]?.name }));
+  } else {
+    const agg = new Map();
+    recs.forEach(r => (brTab === "artists" ? r.artists : r.labels).forEach(x => { if (!x.id) return; const a = agg.get(x.id) || { id: x.id, name: x.name, n: 0 }; a.n++; agg.set(x.id, a); }));
+    rows = [...agg.values()].filter(x => !q || x.name.toLowerCase().includes(q)).sort((a, b) => b.n - a.n).slice(0, 400)
+      .map(x => ({ id: x.id, name: x.name, sub: `${x.n} record${x.n === 1 ? "" : "s"}` }));
+  }
+  const set = state.lo[brTab];
+  $("#brList").innerHTML = rows.map(r => `<div class="brrow ${set.has(r.id) ? "out" : ""}" data-id="${r.id}" data-n="${esc(r.name)}">
+      ${brTab === "records" ? thumbOr(r.thumb, r.label, "tthumb") : ""}<span class="tt">${esc(r.name)} <i>${esc(r.sub)}</i></span>
+      <span class="pill">${set.has(r.id) ? "left out" : "leave out"}</span></div>`).join("") || `<p class="empty">Nothing matches.</p>`;
+}
+$("#brList").onclick = e => {
+  const r = e.target.closest(".brrow"); if (!r) return;
+  const set = state.lo[brTab], id = Number(r.dataset.id);
+  set.has(id) ? set.delete(id) : set.set(id, r.dataset.n);
+  renderBrowse(); updateCount();
+};
+
+// ---- discovery + options
+const discHints = { 15: "Stays close: labels and artists you already return to, well-loved records.",
+  45: "Mixes connections from your credits with deep cuts in your styles.",
+  80: "Follows remixers, aliases and players further out; favors obscure records and new names." };
+function setDisc(v) {
+  $("#adv").value = v; store.set("adv", v);
+  const near = [15, 45, 80].reduce((a, b) => Math.abs(b - v) < Math.abs(a - v) ? b : a);
+  $$("#discSeg button").forEach(b => b.classList.toggle("on", Number(b.dataset.adv) === near));
+  $("#discHint").textContent = discHints[near];
+}
+$$("#discSeg button").forEach(b => b.onclick = () => setDisc(Number(b.dataset.adv)));
+$("#adv").oninput = () => setDisc(Number($("#adv").value));
+$("#depthSel").value = store.get("depth", 2); $("#depthSel").onchange = e => store.set("depth", e.target.value);
+for (const [id, key] of [["#optOwned", "optOwned"], ["#optSeen", "optSeen"], ["#optNew", "optNew"], ["#optVinyl", "optVinyl"]]) {
+  $(id).checked = store.get(key, id === "#optOwned");
+  $(id).onchange = e => store.set(key, e.target.checked);
+}
+$("#resetSeen").onclick = async e => { e.preventDefault(); await api(`/api/users/${state.uid}/shown`, { method: "DELETE" }); $("#digDone").textContent = "Shown history cleared."; };
+
+function effectiveBase() { return state.crate.startsWith("d:") ? "collection" : state.base; }
+
+async function refreshBase() {
+  let info;
+  try { info = await api(`/api/users/${state.uid}/base?crate=${encodeURIComponent(state.crate)}&base=${encodeURIComponent(effectiveBase())}`); }
+  catch (e) { $("#baseCount").textContent = ""; $("#styleChips").innerHTML = `<span class="hint">${esc(e.message)}</span>`; return; }
+  if (state.baseInfo && (state.baseKey !== state.crate + "|" + effectiveBase())) state.lo = { records: new Map(), artists: new Map(), labels: new Map() };
+  state.baseKey = state.crate + "|" + effectiveBase();
+  state.baseInfo = info;
+  $("#ownOnly").classList.toggle("hidden", state.crate !== "me" || !["collection", "both"].includes(effectiveBase()));
+  $("#ownStat").textContent = `${info.owned} owned · ${info.wanted} wanted`;
+  $("#syncStat").textContent = `Loaded ${ago(info.last_sync)}`;
+  const v = info.value;
+  $("#valueStat").textContent = v ? `Collection value ${v.minimum} – ${v.maximum} · median ${v.median}` : "";
+  $("#fmtSel").innerHTML = `<option>Any</option>` + info.formats.map(f => `<option>${esc(f.name)}</option>`).join("");
+  renderStyleChips();
+}
+
+function renderStyleChips() {
+  const info = state.baseInfo; if (!info) return;
+  $("#styleChips").innerHTML = info.styles.map(s => {
+    const st = state.styleSel[s.name] || "";
+    return `<button class="${st}" data-s="${esc(s.name)}">${esc(s.name)}<small>${s.count}</small></button>`;
+  }).join("") || `<span class="hint">No style data yet.</span>`;
+  updateCount();
+}
+$("#styleChips").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const s = b.dataset.s, cur = state.styleSel[s];
+  if (!cur) state.styleSel[s] = "keep"; else if (cur === "keep") state.styleSel[s] = "drop"; else delete state.styleSel[s];
+  renderStyleChips();
+};
+
+const advWord = v => v < 30 ? "Familiar" : v < 65 ? "Balanced discovery" : "Down the hole";
+
+async function loadPastDigs() {
+  const digs = await api(`/api/users/${state.uid}/digs`);
+  $("#pastSel").innerHTML = `<option value="">—</option>` + digs.map(d =>
+    `<option value="${d.id}">${ago(d.created_at)} · ${esc(d.params.crate && d.params.crate !== "me" ? d.params.crate.replace(/^d:/, "") + " · " : "")}${esc(d.params.base || d.params.seed)} · ${d.count}</option>`).join("");
+}
+$("#pastSel").onchange = async e => { if (e.target.value) { const d = await api(`/api/digs/${e.target.value}`); d.dig_id = Number(e.target.value); renderDig(d); } };
+
+async function runDig() {
+  $("#digBtn").disabled = true;
+  $("#digEmpty").classList.add("hidden");
+  const params = { crate: state.crate, base: effectiveBase(), ...narrowParams(),
+    skip_owned: $("#optOwned").checked, skip_seen: $("#optSeen").checked, new_only: $("#optNew").checked, vinyl_only: $("#optVinyl").checked,
+    adventure: $("#adv").value / 100, depth: Number($("#depthSel").value) };
+  $("#digDone").textContent = "";
+  try {
+    const job = await api(`/api/users/${state.uid}/dig`, { method: "POST", body: params });
+    const out = await pollJob(job, $("#digBar"));
+    out.params = params;
+    state.resStyle = "All";
+    const st = out.stats;
+    if (st) $("#digDone").textContent = `Done. ${st.results} records pulled from ${st.threads} threads: ${st.new_artists} by artists new to you, ${st.new_labels} on labels you don't have.\n${st.calls} Discogs calls, ${st.cached} answered from the cache.`;
+    renderDig(out);
+    loadPastDigs();
+    if ($("#loadDetails").checked) loadDetails();
+  } catch (e) {
+    progressBar($("#digBar"), 1, "⚠ " + e.message);
+  } finally { $("#digBtn").disabled = false; }
+}
+$("#digBtn").onclick = runDig;
+
+// ---------------------------------------------------------------- dig results
+function baseLabel(p) {
+  const crate = !p.crate || p.crate === "me" ? "your" : p.crate.startsWith("d:") ? `${p.crate.slice(2)}'s` :
+    `${state.users.find(u => "u:" + u.id === p.crate)?.name || "a friend"}'s`;
+  const b = p.base || p.seed || "collection";
+  if (b.startsWith("artist:") || b.startsWith("label:")) return `${state.baseName || "this " + b.split(":")[0]} (${b.split(":")[0]})`;
+  const what = b === "want" ? "wantlist" : b === "both" ? "collection + wantlist" : b.startsWith("release:") ? "one record" :
+    b.startsWith("folder:") ? "folder" : b === "found" ? "finds" : "collection";
+  return `${crate} ${what}`;
+}
+
+
+function renderDig(out) {
+  state.dig = out;
+  const p = out.profile || {}, params = out.params || {};
+  const filtered = (params.leave_out_records || []).length || (params.leave_out_artists || []).length || (params.leave_out_labels || []).length || params.folder_only || params.folder_exclude || params.added_since || (params.keep || []).length || (params.drop || []).length || params.text || params.year_from || params.year_to || (params.format && params.format !== "Any");
+  $("#basedOn").textContent = out.results?.length
+    ? `Based on ${filtered ? "" : "all "}${out.base_count ?? p.records} records in ${baseLabel(params)}${filtered ? " (narrowed)" : ""} · ${advWord((params.adventure ?? 0.4) * 100)}`
+    : "";
+  $("#taste").classList.toggle("hidden", !out.results?.length);
+  $("#tasteLine").textContent = `${p.records} records · ${(p.styles || []).slice(0, 3).map(s => s.name).join(", ")}`;
+  const list = (title, xs) => `<div><h5>${title}</h5><ol>${(xs || []).map(x => `<li>${esc(x.name)} <span>${x.weight}</span></li>`).join("")}</ol></div>`;
+  $("#tasteBody").innerHTML = list("Labels you return to", p.labels) + list("People in your credits", p.credits) +
+    list("Artists", p.artists) + list("Styles you play", p.styles) +
+    `<div style="grid-column:1/-1"><h5>Threads pulled this dig</h5><span class="muted">${(out.threads || []).map(esc).join(" · ")}</span></div>`;
+  renderResults();
+}
+
+function visibleResults() {
+  let rs = (state.dig?.results || []).slice();
+  if (state.resStyle !== "All") rs = rs.filter(r => (r.styles || []).includes(state.resStyle) || (r.genres || []).includes(state.resStyle));
+  const sort = $("#sortSel").value;
+  const ratio = r => r.have ? r.want / r.have : -1;
+  // Records without the number (lean results) sort to the end; "Load ratings & prices" fills them in.
+  const by = { score: r => -r.score, newart: r => (r.new_artist ? 0 : 1e6) - r.score, want: r => -(r.want ?? -1),
+               demand: r => -((r.want ?? 0) + (r.have ?? 0)) || 1, ratio: r => -ratio(r),
+               rated: r => r.rating ? -(r.rating * 100 + Math.min(r.votes || 0, 99)) : 1e9,
+               cheap: r => r.lowest_price ?? 1e9, fewsale: r => r.num_for_sale ?? 1e9, rare: r => r.have ?? 1e9,
+               new: r => -(r.year || 0), old: r => r.year || 9999 }[sort];
+  if (sort === "artist") rs.sort((a, b) => (a.artist || "").localeCompare(b.artist || "") || (a.title || "").localeCompare(b.title || ""));
+  else rs.sort((a, b) => by(a) - by(b));
+  const needs = ["want", "demand", "ratio", "rated", "cheap", "fewsale", "rare"].includes(sort);
+  $("#sortHint").textContent = needs && rs.some(r => r.lean) ? "Tick Load ratings & prices to rank every result" : "";
+  return rs;
+}
+
+function renderResults() {
+  const all = state.dig?.results || [];
+  const counts = {};
+  all.forEach(r => (r.styles || []).forEach(s => counts[s] = (counts[s] || 0) + 1));
+  const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 10).map(x => x[0]);
+  $("#resStyles").innerHTML = all.length ? ["All", ...top].map(s => `<button class="${s === state.resStyle ? "on" : ""}" data-s="${esc(s)}">${esc(s)}</button>`).join("") : "";
+  const rs = visibleResults();
+  $("#toolbar").classList.toggle("hidden", !all.length);
+  $("#resCount").textContent = all.length ? `${rs.length} suggestions` : "";
+  $("#results").innerHTML = rs.map(rcardHTML).join("");
+  $("#digEmpty").classList.toggle("hidden", all.length > 0);
+  if (state.dig && !all.length) $("#digEmpty").textContent = "Nothing turned up. Try more adventurous, deeper, or a wider base.";
+}
+$("#resStyles").onclick = e => { const b = e.target.closest("button"); if (b) { state.resStyle = b.dataset.s; renderResults(); } };
+$("#sortSel").onchange = renderResults;
+$("#loadDetails").checked = store.get("loadDetails", false);
+$("#loadDetails").onchange = e => { store.set("loadDetails", e.target.checked); if (e.target.checked) loadDetails(); };
+
+async function loadDetails() {
+  const lean = (state.dig?.results || []).filter(r => r.lean).map(r => r.id);
+  if (!lean.length) return;
+  try {
+    const job = await api(`/api/users/${state.uid}/enrich`, { method: "POST", body: { ids: lean, dig_id: state.dig.dig_id } });
+    const got = await pollJob(job, $("#digBar"));
+    state.dig.results.forEach(r => { const g = got[r.id]; if (g) { Object.entries(g).forEach(([k, v]) => { if (v != null && !(Array.isArray(v) && !v.length && r[k]?.length)) r[k] = v; }); r.lean = false; } });
+    renderResults();
+  } catch (e) { console.error(e); }
+}
+
+function tracksHTML(r) {
+  if (r.lean || !r.tracklist) return `<div class="tracks"><button class="more" data-act="loadtracks">Show tracks ⌄</button></div>`;
+  if (!r.tracklist.length) return "";
+  const max = r._allTracks ? 99 : 6;
+  const rows = r.tracklist.slice(0, max).map(t => {
+    const saved = state.digital[`${r.id}:${t.position}`];
+    const now = player.rec?.id === r.id && player.track === t.position;
+    return `<div class="trk ${now ? "playing" : ""}" data-act="track" data-pos="${esc(t.position)}" title="${srcTip(t)}">
+      ${srcIcon(t)}<span class="pos">${esc(t.position)}</span>
+      <span class="tt">${t.artist ? `<i>${esc(t.artist)} – </i>` : ""}${esc(t.title)}</span>${keyed(t, r.id, true)}<span class="dur">${esc(t.duration || "")}</span>
+      <button class="dg" data-act="tset" data-pos="${esc(t.position)}" title="Add this track to a set">＋</button>
+      <button class="dg ${saved ? "on" : ""}" data-act="dtrack" data-pos="${esc(t.position)}" title="${saved ? "In your digital crate" : "Save this track to your digital crate"}">${saved ? "◆" : "◇"}</button></div>`;
+  }).join("");
+  const more = r.tracklist.length > max ? `<button class="more" data-act="moretracks">+${r.tracklist.length - max} more</button>` : "";
+  return `<div class="tracks">${rows}${more}</div>`;
+}
+
+function rerenderCard(r) {
+  const el = $(`#results .rcard[data-id="${r.id}"]`);
+  if (el) el.outerHTML = rcardHTML(r);
+}
+
+async function fillRecord(r) {
+  const full = await api(`/api/users/${state.uid}/release/${r.id}`);
+  Object.entries(full).forEach(([k, v]) => { if (v != null && !(Array.isArray(v) && !v.length && r[k]?.length)) r[k] = v; });
+  r.lean = false;
+}
+
+async function toggleDigital(r, pos = "", title = "", artist = "") {
+  const key = `${r.id}:${pos}`;
+  if (state.digital[key]) state.digital = (await api(`/api/users/${state.uid}/digital/${state.digital[key]}`, { method: "DELETE" })).keys;
+  else state.digital = (await api(`/api/users/${state.uid}/digital`, { method: "POST",
+    body: { release_id: r.id, track_position: pos, track_title: title, track_artist: artist } })).keys;
+}
+
+function rcardHTML(r, o = {}) {
+  const loved = state.wants.has(r.id) || r._lovedPressing;
+  const ratio = r.have ? r.want / r.have : null;
+  const chipTags = (r.chips || []).map(c => {
+    if (typeof c === "string") c = { t: c, c: c.startsWith("On ") ? "on" : "via" };   // digs saved before v6
+    return c.k ? `<a class="tag ${c.c || "via"} ent-l" data-ek="${c.k}" data-eid="${c.id || ""}" data-en="${esc(c.name || "")}" title="Open ${esc(c.name || "")}">${esc(c.t)}</a>`
+               : `<span class="tag ${c.c || "via"}">${esc(c.t)}</span>`;
+  }).join("");
+  const styleTags = (r.styles || []).slice(0, 3).map(s => `<a class="tag style-l" data-style="${esc(s)}" title="Show only ${esc(s)} in these results">${esc(s)}</a>`).join("");
+  return `<div class="rcard ${o.sheet ? "sheetcard" : ""}" data-id="${r.id}">${o.sheet ? `<button id="recClose" class="ghost sm closex">✕</button>` : ""}
+    <div class="rtop">
+      <div class="rthumb ${r.cover || r.thumb ? "" : "ini"} ent-l" data-ek="label" data-eid="${mainLabel(r)?.id || ""}" data-en="${esc(mainLabel(r)?.name || "")}" title="${mainLabel(r) ? "Open " + esc(mainLabel(r).name) : ""}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}${r.score != null ? `<span class="badge">${r.score}</span>` : ""}</div>
+      <div class="rinfo">
+        <div class="artist">${artistLinks(r)}</div>
+        <h4>${esc(r.title)}</h4>
+        <div class="meta">${[esc(r.year || ""), labelLink(r), esc(r.catno || "")].filter(Boolean).join(" · ")}</div>
+        <div class="tags">${r.new_artist ? `<span class="tag new">NEW ARTIST</span>` : ""}${chipTags}${styleTags}</div>
+        <div class="hw">
+          <div><small>HAVE</small>${fmtNum(r.have)}</div>
+          <div><small>WANT</small><span>${fmtNum(r.want)}${ratio != null ? ` · <span class="${ratio > 1 ? "hot" : ""}">${ratio.toFixed(1)}×</span>` : ""}</span></div>
+          ${r.lowest_price ? `<div><small>FROM</small>$${Number(r.lowest_price).toFixed(2)}${r.num_for_sale ? ` · ${r.num_for_sale} for sale` : ""}</div>` : ""}
+          ${r.rating ? `<div><small>RATED</small>★ ${Number(r.rating).toFixed(1)}</div>` : ""}
+        </div>
+        <div class="credits"><a class="credit" href="${esc(r.uri)}" target="_blank" title="${esc((r.reasons || []).join("\n"))}">Data provided by Discogs.</a>
+          <a class="credit dlink" href="${esc(r.uri)}" target="_blank">Open on Discogs ↗</a></div>
+      </div>
+    </div>
+    ${o.sheet && r.tracklist === undefined ? `<div class="tracks"><p class="muted">Loading tracks…</p></div>` : tracksHTML(o.sheet ? { ...r, _allTracks: true, lean: false } : r)}
+    <div class="ractions">
+      <button class="listen" data-act="play">▶ Listen</button>
+      <button class="digfrom" data-act="digfrom">⛏ Dig from this</button>
+      ${o.owned ? `<span class="ownpill" title="In your collection">✓ In your collection</span>` : `<button class="icon ${loved ? "loved" : ""}" data-act="love" title="Discogs wantlist: ${o.kind === "want" ? "remove or re-add" : "pick a pressing"}">${loved ? "♥" : "♡"}</button>`}
+      <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Digital crate (local, not Discogs)">${state.digital[r.id + ":"] ? "◆" : "◇"}</button>
+      <button class="icon" data-act="set" title="Add to a set">＋</button>
+      ${o.kind === "found" ? `<button class="icon" data-act="bought" title="${r.status === "bought" ? "Mark as not bought" : "I bought it"}">${r.status === "bought" ? "↺" : "✓"}</button>` : ""}
+      ${o.sheet ? "" : `<button class="icon" data-act="dismiss" title="Not for me — never show again">✕</button>`}
+    </div>
+  </div>`;
+}
+
+// shared card actions (dig results, library, found)
+function wireCards(container, list) {
+  container.onclick = async e => {
+    const btn = e.target.closest("[data-act]");
+    const cardEl = e.target.closest(".card, .rcard");
+    if (!btn || !cardEl) return;
+    const id = Number(cardEl.dataset.id);
+    const r = list().find(x => x.id === id);
+    const act = btn.dataset.act;
+    const isR = cardEl.classList.contains("rcard");
+    try {
+      if (act === "dtrack") {
+        e.stopPropagation();
+        const t = r.tracklist.find(t => t.position === btn.dataset.pos);
+        await toggleDigital(r, t.position, t.title, t.artist || "");
+        return isR ? rerenderCard(r) : null;
+      }
+      if (act === "tset") { e.stopPropagation(); return openSetModal(r, btn.dataset.pos); }
+      if (act === "track") return playTrack(r, r.tracklist.find(t => t.position === btn.dataset.pos));
+      if (act === "drec") { await toggleDigital(r); return isR ? rerenderCard(r) : (container === $("#library") ? renderLibrary() : null); }
+      if (act === "loadtracks") { btn.textContent = "Loading…"; await fillRecord(r); return rerenderCard(r); }
+      if (act === "moretracks") { r._allTracks = true; return rerenderCard(r); }
+      if (act === "love" && isR) return openPressings(r);
+      if (act === "play") play(r);
+      if (act === "love") {
+        if (state.wants.has(id)) { await api(`/api/users/${state.uid}/want/${id}`, { method: "DELETE" }); state.wants.delete(id); }
+        else { await api(`/api/users/${state.uid}/want/${id}`, { method: "POST" }); state.wants.add(id); }
+        const on = state.wants.has(id);
+        btn.classList.toggle("loved", on);
+        if (btn.classList.contains("icon")) btn.textContent = on ? "♥" : "♡";
+      }
+      if (act === "dismiss") { await api(`/api/users/${state.uid}/dismiss/${id}`, { method: "POST" }); cardEl.classList.add("gone"); }
+      if (act === "set") openSetModal(r);
+      if (act === "digfrom") await digFrom(r);
+      if (act === "bought") {
+        r.status = r.status === "bought" ? "wanted" : "bought";
+        await api(`/api/users/${state.uid}/found/${id}`, { method: "POST", body: { status: r.status } });
+        loadLibrary();
+      }
+    } catch (err) { alert(err.message); }
+  };
+}
+wireCards($("#results"), () => state.dig?.results || []);
+
+async function digFrom(r) {
+  show("dig");
+  state.crate = "me"; $("#crateSel").value = "me";
+  state.base = `release:${r.id}`; state.styleSel = {};
+  $$("#baseSeg button").forEach(x => x.classList.toggle("on", x.dataset.base === "one"));
+  $("#oneRow").classList.remove("hidden");
+  $("#oneRec").value = `${r.artist} — ${r.title} [${r.id}]`;
+  await refreshBase().catch(() => {});
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  await runDig();
+}
+
+$("#playAll").onclick = () => playAll(visibleResults());
+
+// ---------------------------------------------------------------- library + found (simple cards)
+function cardHTML(r, opts = {}) {
+  const loved = state.wants.has(r.id);
+  const chips = (r.styles || []).slice(0, 4).map(s => `<span class="chip">${esc(s)}</span>`).join("");
+  const meta = [r.label, r.catno, r.year || "", r.format].filter(Boolean).map(esc).join(" · ");
+  const stat = r.have != null ? `${fmtNum(r.have)} have · ${fmtNum(r.want)} want${r.lowest_price ? ` · from $${Number(r.lowest_price).toFixed(2)}` : ""}` : "";
+  return `<div class="card" data-id="${r.id}">
+    <div class="cover" style="background-image:url('${esc(r.cover || r.thumb || "")}')">
+      <button class="play" data-act="play" title="Play">▶</button>
+    </div>
+    <div class="body">
+      <div class="artist">${esc(r.artist)}</div>
+      <h4>${esc(r.title)}</h4>
+      <div class="meta">${meta}</div>
+      ${stat ? `<div class="meta">${stat}</div>` : ""}
+      <div class="chips">${chips}</div>
+      ${opts.status ? `<div class="meta ${r.status === "bought" ? "status-bought" : ""}">${r.status === "bought" ? "✓ bought" : "♥ on wantlist"}</div>` : ""}
+    </div>
+    <div class="foot">
+      ${opts.noLove ? "" : `<button data-act="love" class="${loved ? "loved" : ""}" title="Discogs wantlist">♥</button>`}
+      <button data-act="drec" title="Digital crate (local, not Discogs)">${state.digital[r.id + ":"] ? "◆" : "◇"}</button>
+      <button data-act="set" title="Add to a set">＋</button>
+      ${opts.digFrom ? `<button data-act="digfrom" title="Dig from this record">⛏</button>` : ""}
+      ${opts.status ? `<button data-act="bought" title="Mark bought">${r.status === "bought" ? "↺" : "✓"}</button>` : ""}
+      <a href="${esc(r.uri)}" target="_blank" title="Open on Discogs"><button>↗</button></a>
+    </div>
+  </div>`;
+}
+
+// ---------------------------------------------------------------- collections (collection / wantlist / found)
+const lib = { kind: "collection", all: { collection: [], want: [], found: [] }, styles: new Set(), seed: Math.random() };
+
+async function loadLibrary() {
+  const [c, w, f] = await Promise.all([
+    api(`/api/users/${state.uid}/library?kind=collection`), api(`/api/users/${state.uid}/library?kind=want`),
+    api(`/api/users/${state.uid}/found`)]);
+  lib.all = { collection: c, want: w, found: f };
+  state.lib = [...c, ...w, ...f];
+  $$("#libTabs button").forEach(b => {
+    const n = lib.all[b.dataset.kind].length;
+    b.textContent = `${{ collection: "Collection", want: "Wantlist", found: "Found" }[b.dataset.kind]} · ${n}`;
+    b.classList.toggle("on", b.dataset.kind === lib.kind);
+  });
+  renderLibrary();
+}
+
+function topN(list, fn, n = 3) {
+  const c = {};
+  list.forEach(r => [].concat(fn(r) || []).forEach(k => { if (k) c[k] = (c[k] || 0) + 1; }));
+  return Object.entries(c).sort((a, b) => b[1] - a[1]).slice(0, n);
+}
+
+function renderLibrary() {
+  const all = lib.all[lib.kind];
+  const styles = topN(all, r => r.styles, 14);
+  const labels = topN(all, r => r.label);
+  const decade = topN(all, r => r.year ? `${Math.floor(r.year / 10) * 10}s` : null, 1)[0];
+  $("#libSummary").textContent = all.length ? [`${all.length} record${all.length === 1 ? "" : "s"}`,
+    styles.length ? `mostly ${styles.slice(0, 3).map(x => x[0]).join(", ")}` : "",
+    labels.length ? `top labels ${labels.map(x => x[0]).join(", ")}` : "",
+    decade ? `most from the ${decade[0]}` : ""].filter(Boolean).join(" · ") : "";
+  $("#libStyles").innerHTML = styles.map(([n, c]) => `<button class="${lib.styles.has(n) ? "on" : ""}" data-s="${esc(n)}">${esc(n)} · ${c}</button>`).join("");
+  const f = $("#libFilter").value.toLowerCase();
+  let list = all.filter(r => (!f || [r.artist, r.title, r.label, r.catno].join(" ").toLowerCase().includes(f)) &&
+    (!lib.styles.size || (r.styles || []).some(x => lib.styles.has(x))));
+  const sort = $("#libSort").value;
+  const str = k => (a, b) => String(a[k] || "").localeCompare(String(b[k] || ""));
+  const hash = id => Math.sin(id * 9301 + lib.seed * 49297) % 1;
+  const sorts = { added: (a, b) => String(b.added || b.found_at || "").localeCompare(String(a.added || a.found_at || "")),
+    artist: str("artist"), title: str("title"), label: str("label"), new: (a, b) => (b.year || 0) - (a.year || 0),
+    old: (a, b) => (a.year || 9999) - (b.year || 9999), shuffle: (a, b) => hash(a.id) - hash(b.id) };
+  list = list.slice().sort(sorts[sort]);
+  $("#libCount").textContent = `${list.length} shown`;
+  $("#library").innerHTML = list.map(r => `<div class="tile" data-id="${r.id}">
+      <div class="cv ${r.cover || r.thumb ? "" : "ini"}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}
+        ${lib.kind === "found" ? `<span class="st ${r.status}">${r.status === "bought" ? "✓ BOUGHT" : "♥ WANTED"}</span>` : ""}</div>
+      <b>${esc(r.title)}</b><span>${esc(r.artist)}</span><small>${[r.year, r.label].filter(Boolean).map(esc).join(" · ")}</small></div>`).join("")
+    || `<p class="empty">${lib.kind === "found" ? "Nothing found yet. ♡ a pressing while digging and it lands here." : "Nothing here."}</p>`;
+}
+$("#libFilter").oninput = renderLibrary;
+$("#libSort").onchange = renderLibrary;
+$("#libShuffle").onclick = () => { lib.seed = Math.random(); $("#libSort").value = "shuffle"; renderLibrary(); };
+$("#libStyles").onclick = e => { const b = e.target.closest("button"); if (!b) return; const n = b.dataset.s; lib.styles.has(n) ? lib.styles.delete(n) : lib.styles.add(n); renderLibrary(); };
+$$("#libTabs button").forEach(b => b.onclick = () => { lib.kind = b.dataset.kind; lib.styles.clear(); $$("#libTabs button").forEach(x => x.classList.toggle("on", x === b)); renderLibrary(); });
+$("#library").onclick = e => { const t = e.target.closest(".tile"); if (t) openRecord(lib.all[lib.kind].find(r => r.id === Number(t.dataset.id)), lib.kind); };
+
+// ---------------------------------------------------------------- record sheet (any record, from anywhere)
+let rec = null;
+async function openRecord(r, kind) {
+  rec = { r, kind };
+  $("#recModal").classList.remove("hidden");
+  renderRecord();
+  if (!r.tracklist || r.lean) { try { await fillRecord(r); renderRecord(); } catch {} }
+}
+function renderRecord() {
+  const { r, kind } = rec;
+  if (r.new_artist === undefined && state.collCache) {
+    const own = new Set(state.collCache.flatMap(x => (x.artist || "").split(", ").map(a => a.toLowerCase())));
+    if (kind !== "collection") r.new_artist = !(r.artist || "").split(", ").some(a => own.has(a.toLowerCase()));
+  }
+  $("#recBody").innerHTML = rcardHTML(r, { sheet: true, kind, owned: kind === "collection" });
+  $("#recClose").onclick = closeRecord;
+}
+function closeRecord() { $("#recModal").classList.add("hidden"); }
+$("#recModal").onclick = async e => {
+  if (e.target.id === "recModal") return closeRecord();
+  const b = e.target.closest("[data-act]"); if (!b || !rec) return;
+  const { r, kind } = rec;
+  const t = b.dataset.pos ? (r.tracklist || []).find(x => x.position === b.dataset.pos) : null;
+  try {
+    switch (b.dataset.act) {
+      case "track": return playTrack(r, t);
+      case "moretracks": case "loadtracks": return renderRecord();
+      case "tset": e.stopPropagation(); return openSetModal(r, t.position);
+      case "dtrack": e.stopPropagation(); await toggleDigital(r, t.position, t.title, t.artist || ""); return renderRecord();
+      case "drec": await toggleDigital(r); return renderRecord();
+      case "play": return play(r);
+      case "set": return openSetModal(r);
+      case "love":
+        if (kind === "want") {   // already a specific pressing: toggle it directly
+          if (state.wants.has(r.id)) { await api(`/api/users/${state.uid}/want/${r.id}`, { method: "DELETE" }); state.wants.delete(r.id); }
+          else { await api(`/api/users/${state.uid}/want/${r.id}`, { method: "POST" }); state.wants.add(r.id); }
+          return renderRecord();
+        }
+        return openPressings(r);
+      case "digfrom": closeRecord(); return digFrom(r);
+      case "bought":
+        r.status = r.status === "bought" ? "wanted" : "bought";
+        await api(`/api/users/${state.uid}/found/${r.id}`, { method: "POST", body: { status: r.status } });
+        renderRecord(); return renderLibrary();
+    }
+  } catch (err) { alert(err.message); }
+};
+
+// ---------------------------------------------------------------- sets
+async function loadSets() {
+  state.sets = await api(`/api/users/${state.uid}/sets`);
+  const u = state.users.find(u => u.id === state.uid);
+  $("#collN").textContent = u?.collection ?? "";
+  $("#setList").innerHTML = state.sets.map(s => `<li data-id="${s.id}" class="${s.id === state.setId ? "on" : ""}">${esc(s.name)}<span class="muted">${s.n}</span></li>`).join("");
+  if (!state.setId && state.sets.length) state.setId = state.sets[0].id;
+  if (state.setId) { await openSet(state.setId); $$("#setList li").forEach(li => li.classList.toggle("on", Number(li.dataset.id) === state.setId)); }
+}
+$("#goColl").onclick = () => show("library");
+$("#setList").onclick = e => { const li = e.target.closest("li"); if (li) { state.setId = Number(li.dataset.id); state.selRow = null; loadSets(); } };
+$("#newSetToggle").onclick = () => { $("#newSetRow").classList.toggle("hidden"); $("#newSetName").focus(); };
+$("#newSetBtn").onclick = async () => {
+  const name = $("#newSetName").value.trim(); if (!name) return;
+  const s = await api(`/api/users/${state.uid}/sets`, { method: "POST", body: { name } });
+  $("#newSetName").value = ""; $("#newSetRow").classList.add("hidden"); state.setId = s.id; loadSets();
+};
+
+const toSec = d => { const m = String(d || "").match(/^(\d+):(\d{2})$/); return m ? +m[1] * 60 + +m[2] : null; };
+const fmtDur = s => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+
+async function openSet(sid) {
+  state.set = await api(`/api/sets/${sid}`);
+  if (state.deckSet !== sid) { state.deck = 0; state.deckSet = sid; }
+  renderSet();
+  $("#setSide").classList.remove("hidden");
+  renderSide();
+}
+
+// ---- tempo + key helpers (Camelot wheel)
+const CAM = { abm: "1A", "g#m": "1A", b: "1B", cb: "1B", ebm: "2A", "d#m": "2A", "f#": "2B", gb: "2B", bbm: "3A", "a#m": "3A",
+  db: "3B", "c#": "3B", fm: "4A", ab: "4B", "g#": "4B", cm: "5A", eb: "5B", "d#": "5B", gm: "6A", bb: "6B", "a#": "6B",
+  dm: "7A", f: "7B", am: "8A", c: "8B", em: "9A", g: "9B", bm: "10A", d: "10B", "f#m": "11A", gbm: "11A", a: "11B",
+  dbm: "12A", "c#m": "12A", e: "12B" };
+function camelot(k) {
+  if (!k) return null;
+  let s = String(k).trim().toLowerCase().replace(/♯/g, "#").replace(/♭/g, "b").replace(/\s+/g, "");
+  const m = s.match(/^(\d{1,2})([ab])$/); if (m && +m[1] >= 1 && +m[1] <= 12) return { n: +m[1], l: m[2].toUpperCase() };
+  s = s.replace(/minor|min/, "m").replace(/major|maj/, "");
+  const c = CAM[s]; return c ? { n: parseInt(c), l: c.slice(-1) } : null;
+}
+function keyMatch(a, b) {
+  const x = camelot(a), y = camelot(b);
+  if (!x || !y) return null;
+  if (x.n === y.n && x.l === y.l) return { ok: true, txt: "same key" };
+  if (x.n === y.n) return { ok: true, txt: "relative major/minor" };
+  const d = ((y.n - x.n) % 12 + 12) % 12;
+  if (x.l === y.l && (d === 1 || d === 11)) return { ok: true, txt: d === 1 ? "+1 energy up" : "−1 energy down" };
+  return { ok: false, txt: "keys clash" };
+}
+const camStr = k => { const c = camelot(k); return c ? `${c.n}${c.l}` : (k || ""); };
+// Keys are stored as Camelot; Settings picks how they're shown: Camelot (8A), Musical (Am) or Open Key (1m).
+const MUSICAL = { "1A": "A♭m", "2A": "E♭m", "3A": "B♭m", "4A": "Fm", "5A": "Cm", "6A": "Gm", "7A": "Dm", "8A": "Am", "9A": "Em", "10A": "Bm",
+  "11A": "F♯m", "12A": "D♭m", "1B": "B", "2B": "F♯", "3B": "D♭", "4B": "A♭", "5B": "E♭", "6B": "B♭", "7B": "F", "8B": "C", "9B": "G",
+  "10B": "D", "11B": "A", "12B": "E" };
+const toOpenKey = c => { const m = String(c).match(/^(\d+)([AB])$/); return m ? `${((+m[1] - 8 + 12) % 12) + 1}${m[2] === "A" ? "m" : "d"}` : c; };
+function fmtKey(k, how) {
+  if (!k) return "";
+  const c = camStr(k); if (!camelot(c)) return k;
+  how = how || store.get("keyNote", "camelot");
+  return how === "musical" ? MUSICAL[c] : how === "openkey" ? toOpenKey(c) : c;
+}
+const num = v => { const n = parseFloat(v); return isFinite(n) && n > 0 ? n : null; };
+function masterOf(s) { return num(s.master_bpm) || num(s.items[0]?.bpm); }
+function pitchPct(s, i) {
+  const m = masterOf(s), b = num(s.items[i]?.bpm);
+  if (!m || !b) return null;
+  if (i === 0 && !num(s.master_bpm)) return 0;
+  return (m / b - 1) * 100;
+}
+const fmtPct = p => p == null ? "—" : Math.abs(p) < 0.05 ? "±0%" : `${p > 0 ? "+" : "−"}${Math.abs(p).toFixed(1)}%`;
+function transition(s, i) {
+  const a = s.items[i], b = s.items[i + 1];
+  if (!a || !b) return { head: "End of the set", sub: "" };
+  const ba = num(a.bpm), bb = num(b.bpm);
+  const need = [!ba || !bb ? "tempo" : "", !a.key || !b.key ? "key" : ""].filter(Boolean);
+  const parts = [];
+  if (ba && bb) {
+    const m = num(s.master_bpm) || ba;
+    parts.push(`${ba} → ${bb} BPM · pitch ${fmtPct((m / bb - 1) * 100)}`);
+  }
+  const km = keyMatch(a.key, b.key);
+  if (km) parts.push(`${fmtKey(a.key)} → ${fmtKey(b.key)} · ${km.ok ? "✓" : "⚠"} ${km.txt}`);
+  return { head: parts.length ? parts[0] : `Needs ${need.join(" and ")}`, sub: parts[1] || (need.length && parts.length ? `Needs ${need.join(" and ")}` : ""), warn: km && !km.ok };
+}
+
+function deckCard(it, label, right = false) {
+  if (!it) return `<div class="deck ${right ? "right" : ""}"><div><h5>${label}</h5><div class="muted">—</div></div></div>`;
+  const track = it.track_position ? `${esc(it.track_position)} ${esc(it.track_title || "")}` : "no track chosen";
+  const img = thumbOr(it.thumb, it.label, "dthumb");
+  return `<div class="deck ${right ? "right" : ""}">${right ? "" : img}<div style="min-width:0">
+      <h5>${label}</h5><b>${esc(it.track_title || it.title)}</b>
+      <span>${[it.artist, it.track_title ? it.title : "", it.catno].filter(Boolean).map(esc).join(" · ")} · ${track}</span>
+      <span class="mono">${[it.bpm ? it.bpm + " BPM" : "", fmtKey(it.key)].filter(Boolean).join(" · ")}</span></div>${right ? img : ""}</div>`;
+}
+
+function renderSet() {
+  const s = state.set;
+  const n = s.items.length;
+  if (state.deck >= n) state.deck = Math.max(0, n - 1);
+  const styles = {}; s.items.forEach(i => (i.styles || []).forEach(x => styles[x] = (styles[x] || 0) + 1));
+  const topStyles = Object.entries(styles).sort((a, b) => b[1] - a[1]).slice(0, 3).map(x => x[0]);
+  const secs = s.items.reduce((t, i) => t + (toSec(i.duration) || 360), 0);
+  const noTrack = s.items.filter(i => !i.track_position).length;
+  const q = ($("#setSearch")?.value || "").toLowerCase();
+  const d = state.deck, tr = transition(s, d);
+  const playingHere = player.setMode && player.setMode.sid === s.id;
+  const rows = s.items.map((it, i) => {
+    if (q && ![it.artist, it.title, it.track_title, it.label, it.catno, ...(it.tags || [])].join(" ").toLowerCase().includes(q)) return "";
+    const tracks = it.tracklist || [];
+    const opts = `<option value="">Choose a track</option>` + tracks.map(t =>
+      `<option value="${esc(t.position)}" ${t.position === it.track_position ? "selected" : ""}>${esc(t.position)} ${esc(t.title)}</option>`).join("") +
+      (it.track_position && !tracks.find(t => t.position === it.track_position) ? `<option selected value="${esc(it.track_position)}">${esc(it.track_position)} ${esc(it.track_title)}</option>` : "");
+    const p = pitchPct(s, i);
+    const km = i > 0 ? keyMatch(s.items[i - 1].key, it.key) : null;
+    const mix = i === 0 && !num(s.master_bpm) ? "start" : fmtPct(p);
+    return `<tr data-id="${it.id}" draggable="true" class="${i === d ? "sel" : ""}">
+      <td class="handle">⠿</td><td class="mono ${i === d ? "accent" : ""}">${i + 1}</td>
+      <td>${thumbOr(it.thumb, it.label)}</td>
+      <td><select data-f="track" class="${it.track_position ? "picked" : ""}">${opts}</select></td>
+      <td class="ell">${esc(it.artist)}</td><td class="ell">${esc(it.title)}</td>
+      <td class="tagcell" data-a="tags" title="Edit tags">${(it.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join("") || `<span class="muted">🏷</span>`}</td>
+      <td class="mono">${esc(it.catno || "")}</td><td class="mono">${esc(it.year || "")}</td>
+      ${(() => { const m = it.meta || {}; const can = it.track_position ? ` data-meta-rid="${it.id}" data-meta-pos="${esc(it.track_position)}"` : "";
+        const tip = it.track_position ? "Click to set or analyze BPM & key" : "Choose a track first";
+        return `<td><button class="mcell meta-l ${m.bpm && m.bpm_ok === false ? "un" : ""}"${can} title="${tip}">${it.bpm ? (m.bpm_ok === false ? "~" : "") + esc(it.bpm) : "—"}</button></td>
+          <td><button class="mcell meta-l ${km ? (km.ok ? "kok" : "kbad") : ""} ${m.key && m.key_ok === false ? "un" : ""}"${can} title="${km ? esc(km.txt) + " from the previous track" : tip}">${it.key ? (m.key_ok === false ? "~" : "") + esc(fmtKey(it.key)) : "—"}</button></td>`; })()}
+      <td class="mono mix ${p != null && Math.abs(p) > 8 ? "warn" : ""}" title="${p != null && Math.abs(p) > 8 ? "More than ±8%: past most turntable pitch ranges" : "Pitch needed to sit at the master tempo"}">${mix}</td>
+      <td class="mono">${it.duration ? esc(it.duration) : "~6:00"}</td>
+      <td style="white-space:nowrap">${it.in_collection ? "" : `<span class="tobuy">to buy</span>`}
+        <button data-a="deck" title="Put on the deck">${i === d ? "◉" : "○"}</button>
+        <button data-a="play" title="Play the set from here">▶</button><button data-a="rm" title="Remove">✕</button></td></tr>`;
+  }).join("");
+  const segs = s.items.map((it, i) => `<div class="seg-t ${i === d ? "on" : ""}" data-i="${i}" style="flex:${toSec(it.duration) || 360}" title="${esc(it.artist)} — ${esc(it.track_title || it.title)}">
+      <span>${i + 1}</span><small>${esc(it.track_title || it.title)}</small>${i === d && playingHere ? `<i class="fill" id="segFill"></i>` : ""}</div>`).join("");
+  $("#setDetail").innerHTML = `
+    <div class="sethead">
+      <h2>${esc(s.name)}</h2>
+      <div class="sub">${n} records${topStyles.length ? " · " + topStyles.map(esc).join(", ") : ""}</div>
+      <div class="mono">about ${fmtDur(secs)}${noTrack ? ` · ${noTrack} without a track` : ""}${masterOf(s) ? ` · master ${masterOf(s)} BPM` : ""} · <a href="https://www.discogs.com" target="_blank" class="muted">Data provided by Discogs.</a></div>
+    </div>
+    <div class="setbar">
+      <input id="setSearch" placeholder="🔍  Search this set" value="${esc(q)}">
+      <button id="setAdd">＋ Add records</button>
+      <button id="setAddTracks" class="ghost">≡ Add tracks</button>
+      <button id="setPlay" class="ghost">▶ Play set</button>
+      <button id="setAnalyze" class="ghost" title="Find BPM & key for every chosen track that isn't confirmed yet">⚡ Analyze set</button>
+      <a href="/api/sets/${s.id}/export.csv"><button class="ghost">Export CSV</button></a>
+      <button id="delSet" class="ghost">Delete</button>
+    </div>
+    <div id="setBar" class="progress hidden"><div></div><span></span></div>
+    ${n ? `<div class="deckstrip">
+      ${deckCard(s.items[d], "On the deck")}
+      <div class="into ${tr.warn ? "warn" : ""}"><h5>Into the next track</h5><b>${esc(tr.head)}</b><span>${esc(tr.sub || "")}</span>
+        <div class="row" style="justify-content:center"><button class="ghost sm" id="dPrev">⏮</button><button class="pp" id="dPlay">${playingHere ? "❚❚" : "▶"}</button><button class="ghost sm" id="dNext">⏭</button></div></div>
+      ${deckCard(s.items[d + 1], "Next", true)}
+    </div>
+    <div class="timeline">${segs}</div>` : ""}
+    ${n ? `<table class="settable"><thead><tr><th></th><th>#</th><th></th><th>Track</th><th>Artist</th><th>Record</th><th>Tags</th><th>Cat no</th><th>Year</th><th>BPM</th><th>Key</th><th>Mix</th><th>Time</th><th></th></tr></thead><tbody>${rows}</tbody></table>`
+      : `<p class="empty">Empty. Add records with ＋ from Dig or Collections, or exact tracks with ≡ Add tracks.</p>`}
+    <div class="setfoot">
+      <button class="more" id="footTracks">＋ Add tracks</button><button class="more" id="footRecs">⧉ Add records</button>
+      <label class="mono" title="Where the set starts: track 1 is played up or down from its own tempo to this, and every track after is pitched to it.">◔ Master tempo
+        <input id="masterBpm" class="mini" value="${esc(s.master_bpm || "")}" placeholder="${esc(s.items[0]?.bpm || "BPM")}"></label>
+      <span class="hint">Track 1 is played up or down from its own tempo to this; every track after is pitched to it. Keys assume master tempo / key lock is on.</span>
+    </div>`;
+  $("#setSearch").oninput = () => { const pos = $("#setSearch").selectionStart; renderSet(); $("#setSearch").focus(); $("#setSearch").setSelectionRange(pos, pos); };
+  $("#setAdd").onclick = $("#footRecs").onclick = () => show("dig");
+  $("#setAddTracks").onclick = $("#footTracks").onclick = () => openTracks();
+  $("#setPlay").onclick = () => playSet(0);
+  $("#setAnalyze").onclick = async () => {
+    try {
+      const job = await api(`/api/sets/${s.id}/analyze`, { method: "POST", body: { allow_youtube: store.get("allowYT", true) } });
+      const bar = $("#setBar");
+      const out = await pollJob(job, bar);
+      await openSet(s.id);
+      const msg = `Analyzed ${out.analyzed} track${out.analyzed === 1 ? "" : "s"}` + (out.failed.length ? ` · ${out.failed.length} couldn't be found (${out.failed.map(f => f.label).join("; ")})` : "") +
+        (out.skipped_no_track ? ` · ${out.skipped_no_track} without a chosen track` : "") + ". Values marked ~ are unconfirmed: click one to check it.";
+      progressBar($("#setBar"), 1, msg); $("#setBar").classList.remove("hidden");
+    } catch (e) { /* shown in bar */ }
+  };
+  $("#delSet").onclick = async () => { if (confirm(`Delete "${s.name}"?`)) { await api(`/api/sets/${s.id}`, { method: "DELETE" }); state.setId = null; $("#setDetail").innerHTML = ""; $("#setSide").classList.add("hidden"); loadSets(); } };
+  $("#masterBpm").onchange = async e => { state.set = await api(`/api/sets/${s.id}`, { method: "PATCH", body: { master_bpm: e.target.value } }); renderSet(); };
+  if (n) {
+    $("#dPrev").onclick = () => moveDeck(-1);
+    $("#dNext").onclick = () => moveDeck(1);
+    $("#dPlay").onclick = () => playingHere ? $("#pPlay").click() : playSet(state.deck);
+    $(".timeline").onclick = e => { const g = e.target.closest(".seg-t"); if (g) { state.deck = +g.dataset.i; playingHere ? playSet(state.deck) : renderSet(); } };
+  }
+  wireSetTable();
+}
+function moveDeck(d) {
+  const s = state.set; const nd = Math.min(Math.max(state.deck + d, 0), s.items.length - 1);
+  state.deck = nd;
+  if (player.setMode?.sid === s.id) playSet(nd); else renderSet();
+}
+
+function wireSetTable() {
+  const tb = $("#setDetail tbody"); if (!tb) return;
+  const s = state.set;
+  tb.onclick = async e => {
+    const tr = e.target.closest("tr"); if (!tr) return;
+    const id = Number(tr.dataset.id);
+    const idx = s.items.findIndex(x => x.id === id);
+    const b = e.target.closest("[data-a]");
+    if (b?.dataset.a === "rm") { state.set = await api(`/api/sets/${s.id}/items/${id}`, { method: "DELETE" }); renderSet(); renderSide(); return loadSetsList(); }
+    if (b?.dataset.a === "play") return playSet(idx);
+    if (b?.dataset.a === "deck") { state.deck = idx; return renderSet(); }
+    if (b?.dataset.a === "tags") {
+      const it = s.items[idx];
+      const v = prompt("Tags (comma separated): e.g. opener, peak, vocal", (it.tags || []).join(", "));
+      if (v == null) return;
+      state.set = await api(`/api/sets/${s.id}/items/${id}`, { method: "PATCH", body: { tags: v.split(",") } });
+      return renderSet();
+    }
+    if (e.target.closest("select, input")) return;
+    state.selRow = id; $$("tr", tb).forEach(r => r.classList.toggle("sel", Number(r.dataset.id) === id));
+    state.sideTab = "tracks"; renderSide();
+  };
+  tb.onfocusin = async e => {   // lazily fetch tracklists
+    const sel = e.target.closest("select[data-f=track]"); if (!sel || sel.options.length > 1) return;
+    const id = Number(sel.closest("tr").dataset.id);
+    const it = s.items.find(x => x.id === id);
+    try { const full = await api(`/api/users/${state.uid}/release/${id}`); Object.assign(it, full); renderSet(); $(`tr[data-id="${id}"] select`).focus(); } catch {}
+  };
+  tb.onchange = async e => {
+    const f = e.target.dataset.f; if (!f) return;
+    const id = Number(e.target.closest("tr").dataset.id);
+    const it = s.items.find(x => x.id === id);
+    let body;
+    if (f === "track") { const t = (it.tracklist || []).find(t => t.position === e.target.value); body = { track_position: e.target.value, track_title: t?.title || "" }; }
+    else body = { [f]: e.target.value };
+    state.set = await api(`/api/sets/${s.id}/items/${id}`, { method: "PATCH", body });
+    renderSet(); if (state.sideTab === "tracks") renderSide();
+  };
+  // drag to reorder
+  let dragId = null;
+  tb.ondragstart = e => { const tr = e.target.closest("tr"); dragId = Number(tr.dataset.id); tr.classList.add("dragging"); };
+  tb.ondragend = e => e.target.closest("tr")?.classList.remove("dragging");
+  tb.ondragover = e => e.preventDefault();
+  tb.ondrop = async e => {
+    e.preventDefault();
+    const over = e.target.closest("tr"); if (!over || dragId == null) return;
+    const ids = s.items.map(i => i.id).filter(i => i !== dragId);
+    ids.splice(ids.indexOf(Number(over.dataset.id)) + (e.offsetY > over.offsetHeight / 2 ? 1 : 0), 0, dragId);
+    state.set = await api(`/api/sets/${s.id}/order`, { method: "POST", body: { release_ids: ids } });
+    renderSet(); renderSide();
+  };
+}
+
+// ---- add tracks / Tracks library
+const trk = { src: "collection", list: [] };
+async function openTracks() {
+  $("#trkModal").classList.remove("hidden");
+  $("#trkFor").textContent = state.set ? `Adding to “${state.set.name}”` : "Open a set to add tracks to it";
+  $("#trkQ").focus();
+  await loadTracks();
+}
+let trkTimer;
+async function loadTracks() {
+  const r = await api(`/api/users/${state.uid}/tracks?src=${trk.src}&q=${encodeURIComponent($("#trkQ").value)}`);
+  trk.list = r.tracks;
+  const inSet = new Set((state.set?.items || []).map(i => `${i.id}:${i.track_position}`));
+  $("#trkCount").textContent = `${r.total} tracks${r.total > r.tracks.length ? ` · showing ${r.tracks.length}, search to narrow` : ""}`;
+  $("#trkList").innerHTML = trk.list.map((t, i) => `<div class="trk ptrk" data-i="${i}" data-act="track">
+      ${srcIcon(t)}
+      ${thumbOr(t.thumb, t.label, "tthumb")}
+      <span class="pos">${esc(t.position)}</span>
+      <span class="tt"><b>${esc(t.title)}</b> <i>${esc(t.artist)} · ${esc(t.record)}</i></span>
+      ${keyed(t, t.release_id)}<span class="dur">${esc(t.duration || "")}</span>
+      ${state.set ? (inSet.has(`${t.release_id}:${t.position}`) ? `<span class="keyed">✓ in set</span>` : `<button class="addt" data-act="add">+ add</button>`) : ""}</div>`).join("")
+    || `<p class="empty">No tracks. Track lists come from synced record details.</p>`;
+}
+$("#trkQ").oninput = () => { clearTimeout(trkTimer); trkTimer = setTimeout(loadTracks, 200); };
+$$("#trkSrc button").forEach(b => b.onclick = () => { trk.src = b.dataset.src; $$("#trkSrc button").forEach(x => x.classList.toggle("on", x === b)); loadTracks(); });
+$("#trkClose").onclick = () => $("#trkModal").classList.add("hidden");
+$("#trkModal").onclick = e => { if (e.target.id === "trkModal") $("#trkModal").classList.add("hidden"); };
+$("#trkList").onclick = async e => {
+  const row = e.target.closest("[data-i]"); if (!row) return;
+  const t = trk.list[+row.dataset.i];
+  if (e.target.closest("[data-act=add]")) {
+    e.stopPropagation();
+    state.set = await api(`/api/sets/${state.set.id}/items`, { method: "POST", body: { release_id: t.release_id, track_position: t.position, track_title: t.title } });
+    renderSet(); renderSide(); loadSetsList(); return loadTracks();
+  }
+  const rec = { id: t.release_id, artist: t.artist, title: t.record, thumb: t.thumb, label: t.label, year: t.year };
+  try { await fillRecord(rec); } catch {}
+  playTrack(rec, (rec.tracklist || []).find(x => x.position === t.position));
+};
+$("#goTracks").onclick = () => openTracks();
+
+// ---- play the set: each record's chosen track, in order
+function playSet(i) {
+  const s = state.set; if (!s?.items.length) return;
+  player.setMode = { sid: s.id };
+  player.records = s.items; player.ri = i;
+  playEntry(s.items[i]);
+}
+async function playEntry(it) {
+  state.deck = player.ri;
+  if (state.set && player.setMode?.sid === state.set.id && state.view === "sets") renderSet();
+  if (it.track_position) {
+    if (!it.tracklist?.length) { try { await fillRecord(it); } catch {} }
+    const t = (it.tracklist || []).find(x => x.position === it.track_position);
+    if (t) return playTrack(it, t, true);
+  }
+  play(it, null, true);
+}
+
+async function loadSetsList() {
+  state.sets = await api(`/api/users/${state.uid}/sets`);
+  $("#setList").innerHTML = state.sets.map(s => `<li data-id="${s.id}" class="${s.id === state.setId ? "on" : ""}">${esc(s.name)}<span class="muted">${s.n}</span></li>`).join("");
+}
+
+$$("#sideTabs button").forEach(b => b.onclick = () => { state.sideTab = b.dataset.tab; renderSide(); });
+let nextList = [];
+async function renderSide() {
+  $$("#sideTabs button").forEach(b => b.classList.toggle("on", b.dataset.tab === state.sideTab));
+  const body = $("#sideBody"), s = state.set;
+  const item = (r, extra = "") => `<div class="nextitem" data-id="${r.id}">
+      ${thumbOr(r.thumb, r.label)}
+      <div class="t"><b>${esc(r.title)}</b><span>${esc(r.artist)} · ${esc(r.catno || r.label || "")}</span>${extra}</div>
+      <button data-a="play">▶</button>${state.sideTab === "next" ? `<button data-a="add" title="Add to set">＋</button>` : ""}</div>`;
+  if (state.sideTab === "next") {
+    body.innerHTML = `<h5>Next from your collection</h5><p class="hint" style="margin-bottom:8px">Records you own that follow on from the end of the set: same labels, people and styles, weighted to the last record. Add one and the rest adjust.</p><div id="nextL" class="muted">…</div>`;
+    nextList = s.items.length ? await api(`/api/sets/${s.id}/next`) : [];
+    $("#nextL").innerHTML = nextList.length ? nextList.map(r => item(r, (r.chips || []).length ? `<span>${esc(r.chips.join(" · "))}</span>` : "")).join("")
+      : `<p class="hint">Add a record to the set first.</p>`;
+  } else if (state.sideTab === "tracks") {
+    const it = s.items.find(x => x.id === state.selRow) || s.items[s.items.length - 1];
+    if (!it) { body.innerHTML = `<p class="hint">Click a row to see its tracklist.</p>`; return; }
+    if (!it.tracklist?.length) { try { Object.assign(it, await api(`/api/users/${state.uid}/release/${it.id}`)); } catch {} }
+    body.innerHTML = `<h5>${esc(it.artist)} — ${esc(it.title)}</h5>` + (it.tracklist || []).map(t =>
+      `<div class="nextitem" data-pos="${esc(t.position)}"><div class="t"><b>${esc(t.position)} ${esc(t.title)}</b><span>${esc(t.duration || "")}</span></div>
+        ${keyed(t, it.id)}<button data-a="tplay">▶</button><button data-a="use" class="radio ${t.position === it.track_position ? "on" : ""}" title="Play this track in the set">${t.position === it.track_position ? "◉" : "○"}</button></div>`).join("");
+    body.onclick = async e => {
+      const b = e.target.closest("[data-a]"); if (!b) return;
+      const pos = b.closest("[data-pos]").dataset.pos, t = it.tracklist.find(x => x.position === pos);
+      if (b.dataset.a === "tplay") return playTrack(it, t);
+      state.set = await api(`/api/sets/${s.id}/items/${it.id}`, { method: "PATCH", body: { track_position: pos, track_title: t.title } });
+      state.selRow = it.id; renderSet(); renderSide();
+    };
+    return;
+  } else {
+    const buy = s.items.filter(i => !i.in_collection);
+    body.innerHTML = `<h5>To buy · ${buy.length}</h5>` + (buy.length ? buy.map(r => item(r,
+      `<span>${r.lowest_price ? `from $${Number(r.lowest_price).toFixed(2)} · ` : ""}<a href="${esc(r.uri)}" target="_blank">Discogs ↗</a>${r.wanted ? " · ♥ wanted" : ""}</span>`)).join("")
+      : `<p class="hint">You own everything in this set.</p>`);
+  }
+  body.onclick = async e => {
+    const b = e.target.closest("[data-a]"); if (!b) return;
+    const id = Number(b.closest("[data-id]").dataset.id);
+    const pool = state.sideTab === "next" ? nextList : s.items;
+    const r = pool.find(x => x.id === id);
+    if (b.dataset.a === "play") return play(r);
+    if (b.dataset.a === "add") {
+      state.set = await api(`/api/sets/${s.id}/items`, { method: "POST", body: { release_id: id } });
+      renderSet(); renderSide(); loadSetsList();
+    }
+  };
+}
+
+// add-to-set modal
+let modalRec = null;
+async function openSetModal(r, pos) {
+  modalRec = r;
+  state.sets = await api(`/api/users/${state.uid}/sets`);
+  $("#mTitle").textContent = `${r.artist} — ${r.title}`;
+  $("#mSet").innerHTML = state.sets.map(s => `<option value="${s.id}">${esc(s.name)}</option>`).join("") + `<option value="new">＋ New set…</option>`;
+  if (state.setId) $("#mSet").value = state.setId;
+  let tracks = r.tracklist;
+  if (!tracks || !tracks.length) { try { tracks = (await api(`/api/users/${state.uid}/release/${r.id}`)).tracklist; } catch { tracks = []; } }
+  $("#mTrack").innerHTML = `<option value="|">Decide later</option>` + (tracks || []).map(t =>
+    `<option value="${esc(t.position)}|${esc(t.title)}">${esc(t.position)} ${esc(t.title)} ${t.duration ? "(" + esc(t.duration) + ")" : ""}</option>`).join("");
+  if (pos) { const o = [...$("#mTrack").options].find(o => o.value.startsWith(pos + "|")); if (o) $("#mTrack").value = o.value; }
+  $("#modal").classList.remove("hidden");
+}
+$("#mCancel").onclick = () => $("#modal").classList.add("hidden");
+$("#mAdd").onclick = async () => {
+  let sid = $("#mSet").value;
+  if (sid === "new") {
+    const name = prompt("Name the set"); if (!name) return;
+    sid = (await api(`/api/users/${state.uid}/sets`, { method: "POST", body: { name } })).id;
+  }
+  const [pos, title] = $("#mTrack").value.split("|");
+  await api(`/api/sets/${sid}/items`, { method: "POST", body: { release_id: modalRec.id, track_position: pos, track_title: title } });
+  state.setId = Number(sid);
+  $("#modal").classList.add("hidden");
+};
+
+// ---------------------------------------------------------------- player
+const player = { queue: [], i: 0, rec: null, records: [], ri: 0 };
+function ytId(uri) { const m = String(uri).match(/(?:v=|youtu\.be\/|embed\/)([\w-]{11})/); return m && m[1]; }
+
+const srcIcon = t => t.video ? `<span class="src">▶</span>` : listenSrc() === "youtube" ? `<span class="src yt">▷</span>` : `<span class="src pv">♪</span>`;
+const srcTip = t => t.video ? "Play (video linked on Discogs)" : listenSrc() === "youtube" ? "Play (full track found on YouTube)" : "Play a 30s Apple preview";
+// Listening source: "youtube" (full tracks: Discogs videos, else a YouTube search) or "apple" (30s previews).
+const listenSrc = () => store.get("listen", "youtube");
+
+function trackQueue(r) {
+  const tl = r.tracklist || [];
+  if (tl.length) return tl.map(t => ({ pos: t.position, title: `${t.position} ${t.title}`, track: t.title,
+    artist: t.artist || r.artist, dur: t.duration, id: t.video ? ytId(t.video) : null }));
+  return (r.videos || []).map(v => ({ title: v.title, id: ytId(v.uri) })).filter(q => q.id);
+}
+
+async function resolveEntry(q) {
+  if (q.id || q.url || q.failed) return q;
+  if (listenSrc() === "youtube") {
+    try {
+      const y = await api(`/api/yt?artist=${encodeURIComponent(q.artist || "")}&title=${encodeURIComponent(q.track || q.title)}&duration=${encodeURIComponent(q.dur || "")}`);
+      q.id = y.id; q.via = "YouTube search"; return q;
+    } catch {}
+  }
+  const pv = await api(`/api/preview?artist=${encodeURIComponent(q.artist || "")}&title=${encodeURIComponent(q.track || q.title)}`).catch(() => []);
+  if (pv[0]) { q.url = pv[0].url; q.via = "Apple preview (30s)"; } else q.failed = true;
+  return q;
+}
+
+async function playTrack(r, t, keep) {
+  if (!t) return play(r, null, keep);
+  if (!keep) { player.records = []; player.setMode = null; }
+  player.rec = r; player.track = t.position;
+  player.queue = trackQueue(r);
+  player.i = Math.max(0, player.queue.findIndex(q => q.pos === t.position));
+  renderPlayer();
+}
+
+async function play(r, preferTitle, keepRecords) {
+  if (!keepRecords) { player.records = []; player.setMode = null; }
+  player.rec = r; player.track = null;
+  if (!r.tracklist && !r.videos) { try { const full = await api(`/api/users/${state.uid}/release/${r.id}`); Object.assign(r, full); } catch {} }
+  player.queue = trackQueue(r);
+  player.i = 0;
+  if (preferTitle) { const k = player.queue.findIndex(q => (q.track || q.title || "").toLowerCase().includes(preferTitle.toLowerCase())); if (k >= 0) player.i = k; }
+  renderPlayer();
+}
+function playAll(records) {
+  if (!records.length) return;
+  player.records = records; player.ri = 0;
+  play(records[0], records[0].track_title, true);
+}
+function nextRecord(d) {
+  if (!player.records.length) return false;
+  player.ri = (player.ri + d + player.records.length) % player.records.length;
+  const r = player.records[player.ri];
+  if (player.setMode) playEntry(r); else play(r, r.track_title, true);
+  return true;
+}
+
+// YouTube IFrame API gives us progress, seeking and "ended" for auto-advance.
+let yt = null, ytReady = null;
+function loadYT() {
+  if (ytReady) return ytReady;
+  ytReady = new Promise(res => {
+    window.onYouTubeIframeAPIReady = () => res(true);
+    const tag = document.createElement("script");
+    tag.src = "https://www.youtube.com/iframe_api";
+    tag.onerror = () => res(false);
+    document.head.appendChild(tag);
+    setTimeout(() => res(false), 8000);
+  });
+  return ytReady;
+}
+const fmtT = t => !isFinite(t) || t < 0 ? "0:00" : `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+const audio = () => $("#pAudio");
+
+async function renderPlayer() {
+  const r = player.rec; let q = player.queue[player.i];
+  if (q && !q.id && !q.url && !q.failed) {
+    $("#player").classList.remove("hidden");
+    $("#pTitle").textContent = `${q.artist || r.artist} — ${q.track || q.title}`; $("#pTrack").textContent = "Finding the full track…";
+    const token = (player.token = (player.token || 0) + 1);
+    await resolveEntry(q);
+    if (token !== player.token) return;          // user skipped meanwhile
+    if (q.failed) { const allFailed = player.queue.every(x => x.failed); if (!allFailed) return step(1); }
+  }
+  $("#player").classList.remove("hidden");
+  $("#pThumb").src = r.thumb || r.cover || "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  const t = q?.pos ? (r.tracklist || []).find(x => x.position === q.pos) : null;
+  $("#pTitle").textContent = t ? `${t.artist || r.artist} — ${t.title}` : q ? q.title : `${r.artist} — ${r.title}`;
+  $("#pSub").textContent = `${r.title} · ${r.artist}`;
+  const where = player.records.length ? ` · record ${player.ri + 1} of ${player.records.length}` : "";
+  $$(".trk.playing").forEach(x => x.classList.remove("playing"));
+  audio().pause();
+  if (!q || q.failed) {
+    $("#pTrack").textContent = "No audio found for this one" + where;
+    if (yt?.stopVideo) yt.stopVideo();
+    return;
+  }
+  updatePitchUI();
+  $("#pTrack").textContent = [`Track ${player.i + 1} of ${player.queue.length}${t?.duration ? ` (${t.duration})` : ""}`, r.year, r.label, q.via].filter(Boolean).join(" · ") + where;
+  if (q.pos) { player.track = q.pos; $$(`.rcard[data-id="${r.id}"] .trk[data-pos="${CSS.escape(q.pos)}"], #recBody .trk[data-pos="${CSS.escape(q.pos)}"]`).forEach(x => x.classList.add("playing")); }
+  $("#pPlay").textContent = "❚❚";
+  if (q.url || (player.deck && q.id)) {
+    const src = q.url || `/api/stream/${q.id}`;
+    if (yt?.stopVideo) yt.stopVideo();
+    player.mode = "audio";
+    $("#ytHost").classList.add("off");
+    if (!audio().src.endsWith(src)) audio().src = src;
+    if (player.resumeAt) { const t0 = player.resumeAt; player.resumeAt = 0; audio().addEventListener("loadedmetadata", () => { audio().currentTime = t0; }, { once: true }); }
+    pitchForEntry(); applyPitch();
+    audio().play().catch(() => {});
+    return;
+  }
+  player.mode = "yt";
+  $("#ytHost").classList.remove("off");
+  if (await loadYT()) {
+    if (!yt) {
+      yt = new YT.Player("ytHost", { host: "https://www.youtube-nocookie.com", videoId: q.id,
+        playerVars: { autoplay: 1, playsinline: 1, rel: 0 },
+        events: { onStateChange: e => {
+          if (e.data === YT.PlayerState.ENDED) step(1);
+          if (e.data === YT.PlayerState.PLAYING) $("#pPlay").textContent = "❚❚";
+          if (e.data === YT.PlayerState.PAUSED) $("#pPlay").textContent = "▶";
+        } } });
+    } else yt.loadVideoById(q.id);
+  } else {   // API blocked: plain embed (no progress bar)
+    player.mode = "iframe";
+    $("#ytHost").outerHTML = `<iframe id="ytHost" src="https://www.youtube-nocookie.com/embed/${q.id}?autoplay=1" allow="autoplay; encrypted-media"></iframe>`;
+  }
+}
+function step(d) {
+  // Next/prev moves through this record's tracks, then on to the next record in "play all".
+  const last = player.i + d >= player.queue.length || player.i + d < 0;
+  // In a set, each record plays just its chosen track, then the next record.
+  if (player.setMode && player.records.length) { if (player.ri + d >= 0 && player.ri + d < player.records.length) nextRecord(d); return; }
+  if (player.records.length && (last || !player.queue.length) && nextRecord(d)) return;
+  if (!player.queue.length) return;
+  player.i = (player.i + d + player.queue.length) % player.queue.length; renderPlayer();
+}
+audio().onended = () => step(1);
+$("#pNext").onclick = () => step(1);
+$("#pPrev").onclick = () => step(-1);
+$("#pPlay").onclick = () => {
+  if (player.mode === "audio") { audio().paused ? audio().play() : audio().pause(); $("#pPlay").textContent = audio().paused ? "▶" : "❚❚"; }
+  else if (yt?.getPlayerState) { yt.getPlayerState() === YT.PlayerState.PLAYING ? yt.pauseVideo() : yt.playVideo(); }
+};
+let seeking = false;
+$("#pSeek").oninput = () => { seeking = true; };
+$("#pSeek").onchange = () => {
+  const f = $("#pSeek").value / 1000;
+  if (player.mode === "audio" && audio().duration) audio().currentTime = f * audio().duration;
+  else if (yt?.getDuration) yt.seekTo(f * yt.getDuration(), true);
+  seeking = false;
+};
+setInterval(() => {
+  let cur = 0, dur = 0;
+  if (player.mode === "audio") { cur = audio().currentTime; dur = audio().duration; }
+  else if (yt?.getCurrentTime) { cur = yt.getCurrentTime() || 0; dur = yt.getDuration() || 0; }
+  $("#pCur").textContent = fmtT(cur); $("#pDur").textContent = fmtT(dur);
+  if (!seeking && dur) $("#pSeek").value = Math.round(1000 * cur / dur);
+  const fill = $("#segFill"); if (fill && dur) fill.style.width = `${(100 * cur / dur).toFixed(1)}%`;
+}, 500);
+// ---------------------------------------------------------------- pitch (Technics-style)
+Object.assign(player, { pitch: 0, range: store.get("pRange", 10), mt: store.get("pMT", false), deck: false });
+const rate = () => 1 + player.pitch / 100;
+function applyPitch() {
+  const a = audio();
+  a.playbackRate = rate();
+  a.preservesPitch = a.webkitPreservesPitch = a.mozPreservesPitch = player.mt;
+  updatePitchUI();
+}
+function curTrack() {
+  const q = player.queue[player.i], r = player.rec;
+  return q?.pos ? (r?.tracklist || []).find(t => t.position === q.pos) : null;
+}
+function shiftKey(k, semis) {
+  const c = camelot(k); if (!c || !semis) return k;
+  return `${(((c.n - 1 + 7 * semis) % 12) + 12) % 12 + 1}${c.l}`;
+}
+function updatePitchUI() {
+  $("#pFader").min = -player.range * 100; $("#pFader").max = player.range * 100;
+  $("#pFader").value = Math.round(player.pitch * 100);
+  $("#pPct").textContent = `${player.pitch >= 0 ? "+" : "−"}${Math.abs(player.pitch).toFixed(1)}%`;
+  $$("#pRange button").forEach(b => b.classList.toggle("on", +b.dataset.r === player.range));
+  $("#pMT").classList.toggle("on", player.mt);
+  const t = curTrack(), bpm = num(t?.bpm || (player.setMode && player.records[player.ri]?.bpm));
+  $("#pBpm").textContent = bpm ? (bpm * rate()).toFixed(1) : "--";
+  const key = t?.key || (player.setMode && player.records[player.ri]?.key);
+  const semis = player.mt ? 0 : Math.round(12 * Math.log2(rate()));
+  $("#pBpmFrom").textContent = [bpm && player.pitch ? `from ${bpm}` : "", key ? `key ${fmtKey(key)}${semis ? ` → ${fmtKey(shiftKey(key, semis))} (${semis > 0 ? "+" : ""}${semis} st)` : ""}` : ""].filter(Boolean).join(" · ");
+  $("#pDetect").classList.toggle("hidden", !!bpm || !t);
+  $("#pAutoWrap").classList.toggle("hidden", !player.setMode);
+  $("#pAuto").checked = store.get("pAuto", true);
+}
+function setPitch(p) {
+  player.pitch = Math.max(-player.range, Math.min(player.range, Math.round(p * 10) / 10));
+  if (player.mode === "yt" && player.pitch !== 0) return enterDeck();
+  applyPitch();
+}
+// The embedded YouTube player can't do fine or vinyl-style pitch, so hand the track to an <audio> stream from della.
+function enterDeck() {
+  const q = player.queue[player.i];
+  if (!q?.id) return applyPitch();
+  player.resumeAt = yt?.getCurrentTime ? yt.getCurrentTime() : 0;
+  if (yt?.stopVideo) yt.stopVideo();
+  player.deck = true;
+  $("#pNote").textContent = "Deck mode: streaming this track through your Record Hole server so it can be pitched.";
+  renderPlayer();
+}
+function pitchForEntry() {
+  if (!player.setMode || !store.get("pAuto", true)) return;
+  const it = player.records[player.ri], s = state.set;
+  const m = s && masterOf(s), b = num(it?.bpm);
+  if (m && b) {
+    const p = (m / b - 1) * 100;
+    if (Math.abs(p) > player.range) player.range = [6, 10, 16, 50].find(r => r >= Math.abs(p)) || 50;
+    player.pitch = Math.round(p * 10) / 10;
+    $("#pNote").textContent = `Matched to the set's master tempo (${m} BPM).`;
+  }
+}
+audio().addEventListener("error", () => {
+  if (!player.deck) return;
+  player.deck = false; player.pitch = 0;
+  $("#pNote").textContent = "Couldn't stream that track through the server, so it's back on the YouTube player (no pitch).";
+  renderPlayer();
+});
+$("#pPitchBtn").onclick = () => {
+  const open = $("#pitchPanel").classList.toggle("hidden") === false;
+  $("#pPitchBtn").classList.toggle("on", open); document.body.classList.toggle("pitch-open", open);
+  if (open && player.setMode && store.get("pAuto", true) && player.mode === "yt") enterDeck();
+  updatePitchUI();
+};
+$("#pFader").oninput = e => setPitch(e.target.value / 100);
+$("#pDown").onclick = () => setPitch(player.pitch - 0.1);
+$("#pUp").onclick = () => setPitch(player.pitch + 0.1);
+$("#pFader").ondblclick = () => setPitch(0);
+$$("#pRange button").forEach(b => b.onclick = () => { player.range = +b.dataset.r; store.set("pRange", player.range); setPitch(player.pitch); });
+$("#pMT").onclick = () => { player.mt = !player.mt; store.set("pMT", player.mt); if (player.mode === "yt") enterDeck(); else applyPitch(); };
+$("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; applyPitch(); };
+$("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
+$("#pDetect").onclick = () => { const q = player.queue[player.i]; if (player.rec && q?.pos) openMeta(player.rec.id, q.pos); };
+
+$("#pClose").onclick = () => {
+  $("#player").classList.add("hidden"); player.records = []; player.setMode = null;
+  if (state.view === "sets" && state.set) renderSet();
+  audio().pause(); if (yt?.stopVideo) yt.stopVideo();
+};
+
+// ---------------------------------------------------------------- pressing picker
+let press = null;
+async function openPressings(r) {
+  $("#pressModal").classList.remove("hidden");
+  $("#prTitle").textContent = r.title; $("#prArtist").textContent = r.artist;
+  $("#prList").innerHTML = `<p class="muted" style="padding:16px 20px">Loading pressings…</p>`;
+  try { press = { rec: r, ...(await api(`/api/users/${state.uid}/release/${r.id}/pressings`)), open: {} }; }
+  catch (e) { $("#prList").innerHTML = `<p class="err" style="padding:16px 20px">${esc(e.message)}</p>`; return; }
+  renderPressings();
+}
+function pressTracks(rec) {
+  if (!rec.tracklist?.length) return `<p class="muted">No tracklist on Discogs for this pressing.</p>`;
+  return rec.tracklist.map(t => `<div class="trk ptrk" data-act="track" data-pos="${esc(t.position)}" title="${srcTip(t)}">
+      <span class="pos">${esc(t.position)}</span><span class="tt">${t.artist ? `<i>${esc(t.artist)} – </i>` : ""}${esc(t.title)}</span>
+      ${srcIcon(t)}${keyed(t, rec.id)}
+      <button class="addt" data-act="tset" data-pos="${esc(t.position)}">+ add</button></div>`).join("");
+}
+
+function renderPressings() {
+  $("#prList").innerHTML = press.pressings.map(p => {
+    const flag = [p.suggested ? `SUGGESTED · ${press.suggest_reason.toUpperCase()}` : "", p.this ? "THIS ONE" : "", p.owned ? "IN YOUR COLLECTION" : ""].filter(Boolean).join(" · ");
+    const op = press.open[p.id];
+    return `<div class="pr ${p.suggested ? "sug" : ""} ${op ? "open" : ""}" data-id="${p.id}">
+      <div class="prrow" data-a="toggle">
+        ${thumbOr(p.thumb, p.label)}
+        <div class="pi">${flag ? `<div class="flag">${flag}</div>` : ""}
+          <div class="l1">${[p.year, p.country, p.label, p.catno].filter(Boolean).map(esc).join(" · ")}</div>
+          <div class="l2">${esc(p.format || "")}</div>
+          <div class="l3">Have ${fmtNum(p.have)} · Want ${fmtNum(p.want)}</div></div>
+        <button class="chev" data-a="toggle">⌄</button>
+        <button class="heart ${p.wanted ? "on" : ""}" data-a="heart" title="${p.wanted ? "On your wantlist" : "Add this pressing to your Discogs wantlist"}">${p.wanted ? "♥" : "♡"}</button>
+      </div>
+      ${op ? `<div class="prtracks">${op === "loading" ? `<p class="muted">Loading tracks…</p>` : pressTracks(op)}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+$("#prList").onclick = async e => {
+  const b = e.target.closest("[data-a], [data-act]"); if (!b) return;
+  const id = Number(e.target.closest(".pr").dataset.id);
+  const p = press.pressings.find(x => x.id === id);
+  if (b.dataset.act === "tset") { e.stopPropagation(); const rec = press.open[id]; return openSetModal({ ...rec, id }, b.dataset.pos); }
+  if (b.dataset.act === "track") { const rec = press.open[id]; return playTrack(rec, rec.tracklist.find(t => t.position === b.dataset.pos)); }
+  if (b.dataset.act === "moretracks") { press.open[id]._allTracks = true; return renderPressings(); }
+  if (b.dataset.a === "heart") {
+    e.stopPropagation();
+    if (p.wanted) { await api(`/api/users/${state.uid}/want/${id}`, { method: "DELETE" }); state.wants.delete(id); }
+    else { await api(`/api/users/${state.uid}/want/${id}`, { method: "POST" }); state.wants.add(id); }
+    p.wanted = !p.wanted;
+    press.rec._lovedPressing = press.pressings.some(x => x.wanted);
+    renderPressings(); rerenderCard(press.rec); if (rec && !$("#recModal").classList.contains("hidden")) renderRecord();
+    return;
+  }
+  if (b.dataset.a === "toggle") {
+    if (press.open[id]) { delete press.open[id]; return renderPressings(); }
+    press.open[id] = "loading"; renderPressings();
+    try { press.open[id] = await api(`/api/users/${state.uid}/release/${id}`); press.open[id].id = id; }
+    catch { delete press.open[id]; }
+    renderPressings();
+  }
+};
+$("#prClose").onclick = () => $("#pressModal").classList.add("hidden");
+$("#pressModal").onclick = e => { if (e.target.id === "pressModal") $("#pressModal").classList.add("hidden"); };
+
+// ---------------------------------------------------------------- digital crate
+let digitalItems = [], digSt = "want";
+const stores = q => [
+  ["Bandcamp", `https://bandcamp.com/search?q=${q}`], ["Beatport", `https://www.beatport.com/search?q=${q}`],
+  ["Juno", `https://www.junodownload.com/search/?q%5Ball%5D%5B%5D=${q}`], ["Traxsource", `https://www.traxsource.com/search?term=${q}`],
+  ["Apple", `https://music.apple.com/us/search?term=${q}`], ["YouTube", `https://www.youtube.com/results?search_query=${q}`]];
+async function loadDigital() {
+  digitalItems = await api(`/api/users/${state.uid}/digital`);
+  renderDigital();
+}
+function renderDigital() {
+  const f = $("#digFilter").value.toLowerCase();
+  const list = digitalItems.filter(d => (digSt === "all" || d.status === digSt) &&
+    (!f || [d.artist, d.title, d.track_title, d.track_artist, d.label].join(" ").toLowerCase().includes(f)));
+  $("#digitalList").innerHTML = list.length ? list.map(d => {
+    const who = d.track_artist || d.artist || "";
+    const what = d.track_title || d.title || "";
+    const q = encodeURIComponent(`${who} ${what}`.replace(/\(\d+\)/g, "").trim());
+    return `<div class="drow ${d.status === "bought" ? "bought" : ""}" data-item="${d.item_id}">
+      ${thumbOr(d.thumb, d.label)}
+      <div class="main"><b>${d.track_position ? `${esc(d.track_position)} · ${esc(d.track_title)}` : `${esc(d.title)} <span>(whole record)</span>`}</b>
+        <span>${esc(who)}${d.track_position ? ` — from ${esc(d.title)}` : ""}</span>
+        <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div></div>
+      <div class="stores">${stores(q).map(([n, u]) => `<a href="${u}" target="_blank">${n}</a>`).join("")}</div>
+      <div class="acts"><button data-a="play" title="Play">▶</button>
+        <button data-a="got" title="${d.status === "bought" ? "Move back to To get" : "Got it"}">${d.status === "bought" ? "↺" : "✓"}</button>
+        <button data-a="rm" title="Remove">✕</button></div></div>`;
+  }).join("") : `<p class="empty">${digSt === "bought" ? "Nothing marked as got yet." : "Empty. Tap ◇ on a record or a single track to save it here."}</p>`;
+}
+$("#digFilter").oninput = renderDigital;
+$$("#digTabs button").forEach(b => b.onclick = () => { digSt = b.dataset.st; $$("#digTabs button").forEach(x => x.classList.toggle("on", x === b)); renderDigital(); });
+$("#digitalList").onclick = async e => {
+  const b = e.target.closest("[data-a]"); if (!b) return;
+  const d = digitalItems.find(x => x.item_id === Number(b.closest(".drow").dataset.item));
+  if (b.dataset.a === "rm") { state.digital = (await api(`/api/users/${state.uid}/digital/${d.item_id}`, { method: "DELETE" })).keys; return loadDigital(); }
+  if (b.dataset.a === "got") { await api(`/api/users/${state.uid}/digital/${d.item_id}/status`, { method: "POST", body: { status: d.status === "bought" ? "want" : "bought" } }); return loadDigital(); }
+  if (b.dataset.a === "play") {
+    const rec = { ...d };
+    try { await fillRecord(rec); } catch {}
+    const t = (rec.tracklist || []).find(t => t.position === d.track_position);
+    return t ? playTrack(rec, t) : play(rec);
+  }
+};
+$("#digCsv").onclick = () => {
+  const rows = [["Artist", "Track", "Position", "Record", "Label", "Cat#", "Year", "Status", "Discogs"]].concat(digitalItems.map(d =>
+    [d.track_artist || d.artist, d.track_title || "(whole record)", d.track_position, d.title, d.label, d.catno, d.year, d.status, d.uri]));
+  const csv = rows.map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "digital-crate.csv"; a.click();
+};
+
+// ---------------------------------------------------------------- search
+const srch = { q: "", t: "release", page: 1, items: [], ent: null };
+$("#gSearch").onkeydown = e => { if (e.key === "Enter" && e.target.value.trim()) { $("#sQ").value = e.target.value; show("search"); runSearch(); } };
+document.addEventListener("keydown", e => {
+  if (e.key === "/" && !e.target.closest("input, textarea, select")) { e.preventDefault(); $("#gSearch").focus(); }
+});
+$("#sGo").onclick = () => runSearch();
+$("#sQ").onkeydown = e => { if (e.key === "Enter") runSearch(); };
+$$("#sTabs button").forEach(b => b.onclick = () => { srch.t = b.dataset.t; $$("#sTabs button").forEach(x => x.classList.toggle("on", x === b)); runSearch(); });
+$("#sMore").onclick = () => srch.ent ? openEntity(srch.ent.kind, srch.ent.id, srch.page + 1) : runSearch(srch.page + 1);
+
+function recTile(r) {
+  const badge = r.mine === "collection" ? `<span class="st own">✓ OWNED</span>` : r.mine === "want" ? `<span class="st want">♥ WANTED</span>` : "";
+  return `<div class="tile" data-id="${r.id}">
+    <div class="cv ${r.cover || r.thumb ? "" : "ini"}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}${badge}</div>
+    <b>${esc(r.title)}</b><span>${esc(r.artist)}${r.role && r.role !== "Main" ? ` · <i>${esc(r.role)}</i>` : ""}</span>
+    <small>${[r.year, r.label, r.catno].filter(Boolean).map(esc).join(" · ")}</small>
+    ${r.have != null ? `<div class="hv">have ${fmtNum(r.have)} · want ${fmtNum(r.want)}</div>` : ""}</div>`;
+}
+const entTile = r => `<div class="ent ${r.kind}" data-kind="${r.kind}" data-id="${r.id}">
+  <div class="cv ${r.thumb ? "" : "ini"}" style="background-image:url('${esc(r.thumb || "")}')">${r.thumb ? "" : esc(initials(r.name))}</div><b>${esc(r.name)}</b></div>`;
+
+async function runSearch(page = 1) {
+  const q = $("#sQ").value.trim(); if (!q) return;
+  srch.q = q; srch.page = page; srch.ent = null;
+  $("#gSearch").value = q;
+  $("#sHead").innerHTML = page === 1 ? `<p class="muted">Searching…</p>` : $("#sHead").innerHTML;
+  try {
+    if (srch.t === "local") return renderLocal(await api(`/api/users/${state.uid}/search/local?q=${encodeURIComponent(q)}`));
+    const r = await api(`/api/users/${state.uid}/search?q=${encodeURIComponent(q)}&type=${srch.t}&page=${page}`);
+    srch.items = page === 1 ? r.results : srch.items.concat(r.results);
+    $("#sHead").innerHTML = `<p class="mono muted" style="font-size:12px">${fmtNum(r.total)} on Discogs${srch.t === "release" ? " · one card per record, ♡ shows every pressing" : ""}</p>`;
+    $("#sBody").innerHTML = `<div class="tiles">${srch.items.map(x => x.kind === "release" ? recTile(x) : entTile(x)).join("")}</div>`
+      + (srch.items.length ? "" : `<p class="empty">Nothing on Discogs for “${esc(q)}”.</p>`);
+    $("#sMore").classList.toggle("hidden", r.page >= r.pages);
+  } catch (e) { $("#sHead").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+}
+
+function renderLocal(L) {
+  $("#sMore").classList.add("hidden");
+  srch.items = [...(L.collection || []).map(r => ({ ...r, mine: "collection", _k: "collection" })), ...(L.want || []).map(r => ({ ...r, mine: "want", _k: "want" })),
+    ...(L.found || []).map(r => ({ ...r, _k: "found" })), ...(L.digital || []).map(r => ({ ...r, _k: "digital" }))];
+  srch.tracks = L.tracks || [];
+  const sec = (title, list) => list.length ? `<h5 class="lsec">${title} · ${list.length}</h5><div class="tiles">${list.map(recTile).join("")}</div>` : "";
+  const total = srch.items.length + srch.tracks.length + (L.sets || []).length;
+  $("#sHead").innerHTML = "";
+  $("#sBody").innerHTML = (total ? "" : `<p class="empty">Nothing of yours matches “${esc(srch.q)}”. Try the Releases tab to search all of Discogs.</p>`)
+    + sec("Collection", srch.items.filter(r => r._k === "collection")) + sec("Wantlist", srch.items.filter(r => r._k === "want"))
+    + sec("Found", srch.items.filter(r => r._k === "found")) + sec("Digital crate", srch.items.filter(r => r._k === "digital"))
+    + ((L.sets || []).length ? `<h5 class="lsec">Sets</h5><ul class="lsets">${L.sets.map(s => `<li data-set="${s.id}">${esc(s.name)} <span class="muted">${s.n}</span></li>`).join("")}</ul>` : "")
+    + (srch.tracks.length ? `<h5 class="lsec">Tracks · ${srch.tracks.length}</h5><div class="trklist">${srch.tracks.map((t, i) => `<div class="trk ptrk" data-ti="${i}">
+        ${srcIcon(t)}${thumbOr(t.thumb, t.label, "tthumb")}<span class="pos">${esc(t.position)}</span>
+        <span class="tt"><b>${esc(t.title)}</b> <i>${esc(t.artist)} · ${esc(t.record)}</i></span>${keyed(t, t.release_id)}<span class="dur">${esc(t.duration || "")}</span>
+        <button class="addt" data-tadd="${i}">+ add</button></div>`).join("")}</div>` : "");
+}
+
+$("#sBody").onclick = async e => {
+  const setLi = e.target.closest("[data-set]");
+  if (setLi) { state.setId = Number(setLi.dataset.set); return show("sets"); }
+  const tAdd = e.target.closest("[data-tadd]"), tRow = e.target.closest("[data-ti]");
+  if (tAdd || tRow) {
+    const t = srch.tracks[+(tAdd || tRow).dataset[tAdd ? "tadd" : "ti"]];
+    const rec = { id: t.release_id, artist: t.artist, title: t.record, thumb: t.thumb, label: t.label, year: t.year };
+    try { await fillRecord(rec); } catch {}
+    if (tAdd) { e.stopPropagation(); return openSetModal(rec, t.position); }
+    return playTrack(rec, (rec.tracklist || []).find(x => x.position === t.position));
+  }
+  const ent = e.target.closest(".ent");
+  if (ent) return openEntity(ent.dataset.kind, Number(ent.dataset.id));
+  const tile = e.target.closest(".tile");
+  if (tile) {
+    const r = srch.items.find(x => x.id === Number(tile.dataset.id));
+    openRecord(r, r._k === "found" ? "found" : r.mine === "collection" ? "collection" : r.mine === "want" ? "want" : "search");
+  }
+};
+$("#sHead").onclick = e => {
+  if (e.target.closest("#entBack")) { srch.ent = null; return runSearch(); }
+  if (e.target.closest("#entDig")) { const en = srch.ent; return digFromEntity(en.kind, en.id, en.name); }
+};
+
+async function openEntity(kind, id, page = 1) {
+  show("search");
+  try {
+    const d = await api(`/api/users/${state.uid}/${kind}/${id}/discography?page=${page}`);
+    srch.ent = d; srch.page = d.page;
+    srch.items = page === 1 ? d.items : srch.items.concat(d.items);
+    $("#sHead").innerHTML = `<div class="ehead">
+      <div class="cv ${d.image ? "" : "ini"}" style="background-image:url('${esc(d.image || "")}');${kind === "label" ? "border-radius:8px" : ""}">${d.image ? "" : esc(initials(d.name))}</div>
+      <div><button id="entBack" class="ghost sm">← Back to results</button><h2>${esc(d.name)}</h2>
+        ${d.profile ? `<p>${esc(d.profile.replace(/\[[a-z]=?([^\]]*)\]/gi, "$1"))}</p>` : ""}
+        <button id="entDig">⛏ Dig from this ${kind}</button> <a href="https://www.discogs.com/${kind}/${d.id}" target="_blank"><button class="ghost">Discogs ↗</button></a></div></div>`;
+    $("#sBody").innerHTML = `<div class="tiles">${srch.items.map(recTile).join("")}</div>`;
+    $("#sMore").classList.toggle("hidden", d.page >= d.pages);
+  } catch (err) { $("#sHead").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
+}
+
+async function digFromEntity(kind, id, name) {
+  show("dig");
+  state.crate = "me"; $("#crateSel").value = "me";
+  state.base = `${kind}:${id}`; state.baseName = name; state.styleSel = {};
+  $$("#baseSeg button").forEach(x => x.classList.remove("on"));
+  $("#oneRow").classList.add("hidden");
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  await refreshBase().catch(() => {});
+  await runDig();
+}
+
+document.addEventListener("click", async e => {
+  const st = e.target.closest(".style-l");
+  if (st && state.view === "dig") {
+    e.preventDefault(); e.stopPropagation();
+    state.resStyle = state.resStyle === st.dataset.style ? "All" : st.dataset.style;
+    renderResults(); return window.scrollTo({ top: $("#resStyles").offsetTop - 90, behavior: "smooth" });
+  }
+  const l = e.target.closest(".ent-l");
+  if (!l) return;
+  e.preventDefault(); e.stopPropagation();
+  const kind = l.dataset.ek; let id = Number(l.dataset.eid) || null; const name = l.dataset.en;
+  if (!id && !name) return;
+  $$(".modal").forEach(m => m.classList.add("hidden"));
+  if (!id) {
+    try { id = (await api(`/api/users/${state.uid}/resolve?kind=${kind}&name=${encodeURIComponent(name)}`)).id; }
+    catch (err) { return alert(err.message); }
+  }
+  srch.t = kind; $$("#sTabs button").forEach(x => x.classList.toggle("on", x.dataset.t === kind));
+  if (!$("#sQ").value) $("#sQ").value = name;
+  openEntity(kind, id);
+}, true);
+
+// ---------------------------------------------------------------- BPM & KEY dialog
+const CAM_NAMES = { "1A": "A♭ minor", "2A": "E♭ minor", "3A": "B♭ minor", "4A": "F minor", "5A": "C minor", "6A": "G minor", "7A": "D minor",
+  "8A": "A minor", "9A": "E minor", "10A": "B minor", "11A": "F♯ minor", "12A": "D♭ minor", "1B": "B major", "2B": "F♯ major", "3B": "D♭ major",
+  "4B": "A♭ major", "5B": "E♭ major", "6B": "B♭ major", "7B": "F major", "8B": "C major", "9B": "G major", "10B": "D major", "11B": "A major", "12B": "E major" };
+const SRC_LABEL = { manual: "entered by hand", apple: "analyzed from the Apple preview", youtube: "analyzed from the YouTube video on Discogs", youtube_search: "analyzed from a YouTube search result" };
+const mdlg = { rid: null, pos: null, data: null, key: null };
+async function openMeta(rid, pos) {
+  Object.assign(mdlg, { rid, pos, data: null });
+  $("#metaModal").classList.remove("hidden");
+  $("#mdBody").innerHTML = `<p class="muted">Loading…</p>`;
+  mdlg.data = await api(`/api/meta/${rid}?pos=${encodeURIComponent(pos)}`);
+  mdlg.key = mdlg.data.key;
+  renderMeta();
+}
+function renderMeta(note = "") {
+  const d = mdlg.data, tr = d.track;
+  const srcLine = (what, src, ok) => src ? `${what} ${SRC_LABEL[src] || src}${ok ? " · ✓ confirmed" : " · <b class='accent'>not confirmed yet</b>"}` : "";
+  const status = [srcLine("BPM", d.bpm_src, d.bpm_ok), srcLine("Key", d.key_src, d.key_ok)].filter(Boolean).join("<br>") || "Not keyed yet. Type it in, pick a key, or analyze the audio.";
+  const grid = l => Array.from({ length: 12 }, (_, i) => `${i + 1}${l}`).map(k => `<button class="cam ${mdlg.key === k ? "on" : ""}" data-k="${k}" title="${CAM_NAMES[k]} · ${k} · ${toOpenKey(k)}">${fmtKey(k)}</button>`).join("");
+  $("#mdBody").innerHTML = `
+    <h3>${esc(tr.position)}&nbsp; ${esc(tr.title || "")}</h3>
+    <div class="muted">${esc(tr.artist || "")} · ${esc(tr.record || "")}</div>
+    <p class="mdstatus">${status}${d.src_title ? `<br><span class="hint">Heard: ${d.src_url ? `<a href="${esc(d.src_url)}" target="_blank">${esc(d.src_title)}</a>` : esc(d.src_title)}</span>` : ""}</p>
+    <div class="row" style="gap:8px">
+      <input id="mdBpm" placeholder="Tempo (BPM)" value="${esc(d.bpm || "")}" inputmode="decimal">
+      <button class="ghost sm" data-x="0.5" title="Half time">½×</button><button class="ghost sm" data-x="2" title="Double time">2×</button>
+    </div>
+    ${d.alt_bpm && !d.bpm_ok ? `<p class="hint">Might be <a href="#" id="mdAlt">${esc(d.alt_bpm)} BPM</a> (half/double-time readings are the usual mistake).</p>` : ""}
+    <div class="lbl">Key <span class="accent" id="mdKeyName">${mdlg.key ? `${fmtKey(mdlg.key)} · ${CAM_NAMES[mdlg.key] || ""}${d.key_name && mdlg.key === d.key && !d.key_ok ? " (analyzed)" : ""}` : "not set"}</span></div>
+    <div class="hint" style="margin:0 0 4px">Minor${store.get("keyNote", "camelot") === "camelot" ? " (A)" : ""}</div><div class="camgrid" id="mdGrid">${grid("A")}</div>
+    <div class="hint" style="margin:8px 0 4px">Major${store.get("keyNote", "camelot") === "camelot" ? " (B)" : ""}</div><div class="camgrid">${grid("B")}</div>
+    <div class="row mdan">
+      <button id="mdAnalyze" class="ghost">⚡ Analyze the audio</button>
+      <label class="check"><input type="checkbox" id="mdYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube if there's no Apple preview</label>
+    </div>
+    <div id="mdBar" class="progress hidden"><div></div><span></span></div>
+    ${note ? `<p class="hint">${note}</p>` : ""}
+    ${d.history.length ? `<details class="mdhist"><summary class="hint">History (${d.history.length})</summary>${d.history.map(h => `<div class="hrow ${h.undone ? "undone" : ""}">
+        <span>${new Date(h.at * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })} · ${esc(h.who || "analysis")}:
+        ${esc([h.before.bpm, fmtKey(h.before.mkey)].filter(Boolean).join(" · ") || "—")} → ${esc([h.after.bpm, fmtKey(h.after.mkey)].filter(Boolean).join(" · ") || "—")}</span>
+        ${h.undone ? `<i class="hint">undone</i>` : `<a href="#" data-undo="${h.id}">undo</a>`}</div>`).join("")}</details>` : ""}
+    <p class="hint">Shared with everyone on this Record Hole (never sent to Discogs). Every change is logged and can be undone.</p>
+    <div class="row" style="justify-content:flex-end;gap:10px">
+      <button id="mdCancel" class="ghost">Cancel</button>
+      ${(d.bpm && !d.bpm_ok) || (d.key && !d.key_ok) ? `<button id="mdConfirm" class="ghost">✓ Looks right</button>` : ""}
+      <button id="mdSave">Save</button></div>`;
+}
+$("#metaModal").onclick = async e => {
+  if (e.target.id === "metaModal" || e.target.id === "mdCancel") return $("#metaModal").classList.add("hidden");
+  const cam = e.target.closest(".cam");
+  if (cam) { mdlg.key = mdlg.key === cam.dataset.k ? null : cam.dataset.k; $$(".cam").forEach(b => b.classList.toggle("on", b.dataset.k === mdlg.key)); $("#mdKeyName").textContent = mdlg.key ? `${fmtKey(mdlg.key)} · ${CAM_NAMES[mdlg.key]}` : "not set"; return; }
+  const x = e.target.closest("[data-x]");
+  if (x) { const v = parseFloat($("#mdBpm").value); if (v) $("#mdBpm").value = +(v * +x.dataset.x).toFixed(1); return; }
+  if (e.target.id === "mdAlt") { e.preventDefault(); $("#mdBpm").value = mdlg.data.alt_bpm; return; }
+  if (e.target.id === "mdYT") return store.set("allowYT", e.target.checked);
+  const undo = e.target.closest("[data-undo]");
+  if (undo) { e.preventDefault(); await api(`/api/meta/undo/${undo.dataset.undo}`, { method: "POST" }); await openMeta(mdlg.rid, mdlg.pos); return metaChanged(); }
+  if (e.target.id === "mdAnalyze") {
+    e.target.disabled = true;
+    try {
+      const job = await api(`/api/users/${state.uid}/meta/${mdlg.rid}/analyze?pos=${encodeURIComponent(mdlg.pos)}`, { method: "POST", body: { allow_youtube: $("#mdYT").checked } });
+      const out = await pollJob(job, $("#mdBar"));
+      const a = out.analysis;
+      mdlg.data = await api(`/api/meta/${mdlg.rid}?pos=${encodeURIComponent(mdlg.pos)}`); mdlg.key = mdlg.data.key;
+      const kept = (mdlg.data.bpm_ok && mdlg.data.bpm != a.bpm) || (mdlg.data.key_ok && mdlg.data.key !== a.key);
+      renderMeta(`Heard ${a.bpm} BPM · ${fmtKey(a.key) || "?"} (${a.key_name || ""}), confidence ${Math.round(a.bpm_conf * 100)}% / ${Math.round(a.key_conf * 100)}%.` +
+        (kept ? " A confirmed value was kept; type over it to change." : " Check it by ear, then ✓ Looks right."));
+      metaChanged();
+    } catch (err) { e.target.disabled = false; }
+    return;
+  }
+  if (e.target.id === "mdConfirm") {
+    await api(`/api/users/${state.uid}/meta/${mdlg.rid}?pos=${encodeURIComponent(mdlg.pos)}`, { method: "POST", body: { confirm: true } });
+    $("#metaModal").classList.add("hidden"); return metaChanged();
+  }
+  if (e.target.id === "mdSave") {
+    const bpm = $("#mdBpm").value.trim();
+    await api(`/api/users/${state.uid}/meta/${mdlg.rid}?pos=${encodeURIComponent(mdlg.pos)}`, { method: "POST",
+      body: { bpm, key: mdlg.key || "", confirm: true } });
+    $("#metaModal").classList.add("hidden"); return metaChanged();
+  }
+};
+document.addEventListener("click", e => {
+  const m = e.target.closest("[data-meta-rid]");
+  if (!m || e.target.closest("#metaModal")) return;
+  e.preventDefault(); e.stopPropagation();
+  openMeta(Number(m.dataset.metaRid), m.dataset.metaPos);
+}, true);
+// After a BPM/key change, refresh whatever is on screen that shows it.
+async function metaChanged() {
+  const refill = async r => { if (r?.tracklist) { try { const f = await api(`/api/users/${state.uid}/release/${r.id}`); r.tracklist = f.tracklist; } catch {} } };
+  if (state.view === "sets" && state.set) { await openSet(state.set.id); }
+  if (rec && !$("#recModal").classList.contains("hidden")) { await refill(rec.r); renderRecord(); }
+  if (press && !$("#pressModal").classList.contains("hidden")) { for (const k of Object.keys(press.open)) { const o = press.open[k]; if (o && o !== "loading") { const f = await api(`/api/users/${state.uid}/release/${k}`); o.tracklist = f.tracklist; } } renderPressings(); }
+  if (state.view === "dig") { const r = state.dig?.results?.find(x => x.id === mdlg.rid); if (r) { await refill(r); rerenderCard(r); } }
+  if (!$("#trkModal").classList.contains("hidden")) loadTracks();
+}
+
+// ---------------------------------------------------------------- settings
+const THEMES = [
+  { id: "hole", name: "Record Hole", year: "", sw: ["#13110f", "#1c1916", "#e8743b", "#f2b34a", "#efe6d8"] },
+  { id: "linn", name: "LinnDrum", year: "1982", sw: ["#232220", "#F26B0F", "#C41E1E", "#404040", "#4E3A2D"] },
+  { id: "mpc", name: "MPC60", year: "1988", sw: ["#E6E5E7", "#B2B0B3", "#86A8C4", "#E0625A", "#F2EBE5"] },
+  { id: "sp12", name: "SP-12", year: "1985", sw: ["#A3A3A6", "#1E4E99", "#4B87C1", "#ECE8E8", "#253f68"] },
+  { id: "maestro", name: "Maestro Rhythm & Sound", year: "1968", sw: ["#0F0D0E", "#FF6E0A", "#B3E7E1", "#F7E400", "#FAFAFC"] },
+];
+function applyTheme(id) { document.documentElement.dataset.theme = id; store.set("theme", id); }
+applyTheme(store.get("theme", "hole"));
+
+function renderSettings() {
+  const u = state.users.find(x => x.id === state.uid) || {};
+  const kn = store.get("keyNote", "camelot");
+  $("#settingsBody").innerHTML = `
+  <section><h3>Look</h3><p>Color profiles from classic drum machines. Saved on this device.</p>
+    <div class="themes">${THEMES.map(t => `<div class="theme ${store.get("theme", "hole") === t.id ? "on" : ""}" data-theme-id="${t.id}">
+      <div class="sw">${t.sw.map(c => `<i style="background:${c}"></i>`).join("")}</div>
+      <div class="nm"><b>${esc(t.name)}</b><small>${t.year}</small></div></div>`).join("")}</div></section>
+  <section class="keynote-s"><h3>Key notation</h3><p>How keys are shown everywhere. They're always stored the same way, so switching is safe.</p>
+    <div class="seg keynote" id="keySeg">
+      <button data-k="camelot" class="${kn === "camelot" ? "on" : ""}">Camelot · 8A</button>
+      <button data-k="musical" class="${kn === "musical" ? "on" : ""}">Musical · Am</button>
+      <button data-k="openkey" class="${kn === "openkey" ? "on" : ""}">Open Key · 1m</button></div>
+    <div class="keyex">A minor = 8A = Am = 1m · C major = 8B = C = 1d · E minor = 9A = Em = 2m</div></section>
+  <section><h3>Listening</h3><p>What plays when you hit ▶. Tracks with a video on their Discogs page always play that video.</p>
+    <div class="seg keynote" id="listenSeg">
+      <button data-l="youtube" class="${listenSrc() === "youtube" ? "on" : ""}">Full tracks · YouTube</button>
+      <button data-l="apple" class="${listenSrc() === "apple" ? "on" : ""}">30s previews · Apple (faster)</button></div>
+    <div class="keyex">▶ video linked on Discogs · ▷ full track found by searching YouTube · ♪ Apple preview</div></section>
+  <section><h3>BPM &amp; key analysis</h3><p>Audio is analyzed on this server's CPU. Apple previews are tried first.</p>
+    <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when there's no Apple preview (most vinyl-only records)</label></section>
+  <section><h3>Digging</h3>
+    <label class="check"><input type="checkbox" id="setLoad" ${store.get("loadDetails", false) ? "checked" : ""}> Load ratings &amp; prices automatically after every dig (more Discogs calls)</label>
+    <div class="setrow" style="margin-top:12px"><label class="lblx">Shown-before history</label><button class="ghost sm" id="setResetShown">Reset</button>
+      <span class="hint" style="margin:0">So "Skip records I've been shown before" starts fresh.</span></div>
+    <div class="setrow"><label class="lblx">Hidden records (✕)</label><button class="ghost sm" id="setResetHidden">Bring them back</button>
+      <span class="hint" style="margin:0" id="hiddenCount"></span></div></section>
+  <section><h3>You</h3><p>Your profile on this Record Hole.</p>
+    <div class="setrow"><label class="lblx">Name</label><input id="setName" value="${esc(u.name || "")}"><button class="ghost sm" id="setNameBtn">Save</button></div>
+    <div class="setrow"><label class="lblx">Discogs account</label><b>${esc(u.username || "")}</b>
+      <span class="hint" style="margin:0">${u.collection} records · ${u.wants} wants · synced ${ago(u.last_sync)}</span><button class="ghost sm" id="setSync">Sync now</button></div>
+    <div class="setrow"><label class="lblx">Discogs token</label><input id="setToken" placeholder="Paste a new token to replace it" autocomplete="off" style="flex:1;min-width:220px"><button class="ghost sm" id="setTokenBtn">Replace</button></div>
+    <div class="setrow"><label class="lblx">Leave</label><button class="ghost sm" id="setRemove">Remove me from this Record Hole</button>
+      <span class="hint" style="margin:0">Deletes your sets, finds and digital crate here. Nothing on Discogs changes.</span></div>
+    <p id="setMsg" class="hint"></p></section>`;
+  api(`/api/users/${state.uid}/dismissed`).then(r => $("#hiddenCount").textContent = `${r.count} hidden`).catch(() => {});
+}
+$("#settingsBody").onclick = async e => {
+  const th = e.target.closest("[data-theme-id]");
+  if (th) { applyTheme(th.dataset.themeId); return renderSettings(); }
+  const lb = e.target.closest("#listenSeg button");
+  if (lb) { store.set("listen", lb.dataset.l); return renderSettings(); }
+  const kb = e.target.closest("#keySeg button");
+  if (kb) { store.set("keyNote", kb.dataset.k); return renderSettings(); }
+  const msg = t => $("#setMsg").textContent = t;
+  try {
+    if (e.target.id === "setResetShown") { await api(`/api/users/${state.uid}/shown`, { method: "DELETE" }); e.target.textContent = "✓ Reset"; }
+    if (e.target.id === "setResetHidden") { await api(`/api/users/${state.uid}/dismissed`, { method: "DELETE" }); renderSettings(); }
+    if (e.target.id === "setSync") { show("dig"); runSync(); }
+    if (e.target.id === "setNameBtn") { await api(`/api/users/${state.uid}`, { method: "PATCH", body: { name: $("#setName").value } }); state.users = await api("/api/users"); renderUserSel(); $("#userSel").value = state.uid; msg("Name saved."); }
+    if (e.target.id === "setTokenBtn") { const r = await api(`/api/users/${state.uid}`, { method: "PATCH", body: { token: $("#setToken").value } }); $("#setToken").value = ""; msg(`Token replaced (Discogs account ${r.username}).`); }
+    if (e.target.id === "setRemove") {
+      if (!confirm("Remove yourself from this Record Hole? Your sets, finds and digital crate here are deleted.")) return;
+      await api(`/api/users/${state.uid}`, { method: "DELETE" }); store.set("uid", null); state.uid = null; await loadUsers();
+    }
+  } catch (err) { msg("⚠ " + err.message); }
+};
+$("#settingsBody").onchange = e => {
+  if (e.target.id === "setYT") store.set("allowYT", e.target.checked);
+  if (e.target.id === "setLoad") { store.set("loadDetails", e.target.checked); $("#loadDetails").checked = e.target.checked; }
+};
+$("#settingsBtn").onclick = () => state.uid && show("settings");
+
+setDisc(Number(store.get("adv", 45)));
+loadUsers();

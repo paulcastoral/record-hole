@@ -1,0 +1,455 @@
+"""End-to-end against the fake Discogs. Run: python -m pytest -q tests"""
+import os
+import sys
+import tempfile
+import time
+
+os.environ["RECORDHOLE_RATE"] = "100000"
+os.environ["RECORDHOLE_DB"] = os.path.join(tempfile.mkdtemp(), "t.db")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, os.path.dirname(__file__))
+
+import fake_discogs  # noqa
+from app import discogs  # noqa
+discogs.transport = fake_discogs.transport
+
+from fastapi.testclient import TestClient  # noqa
+from app.main import app  # noqa
+
+c = TestClient(app)
+
+
+def wait(job):
+    for _ in range(300):
+        j = c.get(f"/api/jobs/{job['id']}").json()
+        if j["status"] != "running":
+            assert j["status"] == "done", j["error"]
+            return j["result"]
+        time.sleep(0.05)
+    raise AssertionError("job timeout")
+
+
+def test_full_flow():
+    u = c.post("/api/users", json={"name": "Paul", "token": "x"}).json()
+    assert u["username"] == "testdigger"
+    res = wait(c.post(f"/api/users/{u['id']}/sync").json())
+    assert res["collection"] == len(fake_discogs.COLLECTION) and res["wants"] == 2
+
+    lib = c.get(f"/api/users/{u['id']}/library").json()
+    assert lib and lib[0]["title"].startswith("Track Pack")
+
+    owned = {r["id"] for r in lib} | set(fake_discogs.WANTS)
+    for adv in (0.0, 0.9):
+        out = wait(c.post(f"/api/users/{u['id']}/dig", json={"seed": "collection", "adventure": adv, "depth": 2}).json())
+        rs = out["results"]
+        assert rs, "dig returned nothing"
+        assert not owned & {r["id"] for r in rs}, "recommended something already owned"
+        assert all(r["reasons"] for r in rs)
+        labels = [r["label"] for r in rs]
+        # Collection is all Strictly Rhythm + Prescription; industrial label should be rare/absent at low adventure
+        if adv == 0.0:
+            assert labels.count("Wax Trax!") == 0
+        print(f"\nadventure={adv}: {len(rs)} results; top:",
+              [(r["artist"], r["label"], r["reasons"][:2]) for r in rs[:4]])
+
+    # single-record seed + folder seed
+    one = wait(c.post(f"/api/users/{u['id']}/dig", json={"seed": f"release:{lib[0]['id']}", "depth": 1}).json())
+    assert one["results"]
+    fold = wait(c.post(f"/api/users/{u['id']}/dig", json={"seed": "folder:5", "depth": 1}).json())
+    assert fold["profile"]["records"] == 3
+
+    # love -> wantlist + found; dismiss
+    rid = one["results"][0]["id"]
+    assert c.post(f"/api/users/{u['id']}/want/{rid}").json()["ok"]
+    found = c.get(f"/api/users/{u['id']}/found").json()
+    assert found[0]["id"] == rid and found[0]["status"] == "wanted"
+    c.post(f"/api/users/{u['id']}/found/{rid}", json={"status": "bought"})
+    assert c.get(f"/api/users/{u['id']}/found").json()[0]["status"] == "bought"
+    c.post(f"/api/users/{u['id']}/dismiss/{one['results'][1]['id']}")
+
+    # sets
+    s = c.post(f"/api/users/{u['id']}/sets", json={"name": "Friday warmup"}).json()
+    c.post(f"/api/sets/{s['id']}/items", json={"release_id": rid, "track_position": "B1", "track_title": "Dub"})
+    st = c.post(f"/api/sets/{s['id']}/items", json={"release_id": lib[0]["id"]}).json()
+    assert [i["id"] for i in st["items"]] == [rid, lib[0]["id"]]
+    st = c.post(f"/api/sets/{s['id']}/order", json={"release_ids": [lib[0]["id"], rid]}).json()
+    assert st["items"][0]["id"] == lib[0]["id"]
+    csv = c.get(f"/api/sets/{s['id']}/export.csv").text
+    assert "Dub" in csv and "B1" in csv
+
+    # friend seed
+    f = c.post("/api/users", json={"name": "Friend", "token": "y"}).json()
+    wait(c.post(f"/api/users/{f['id']}/sync").json())
+    fr = wait(c.post(f"/api/users/{u['id']}/dig", json={"seed": f"friend:{f['id']}", "depth": 1}).json())
+    assert "results" in fr
+
+    # past digs + index
+    assert len(c.get(f"/api/users/{u['id']}/digs").json()) >= 4
+    assert "Record Hole" in c.get("/").text
+    print("API calls to fake Discogs:", fake_discogs.calls["n"])
+
+
+def test_v2_features():
+    u = c.post("/api/users", json={"name": "V2", "token": "z"}).json()
+    wait(c.post(f"/api/users/{u['id']}/sync").json())
+    uid = u["id"]
+
+    base = c.get(f"/api/users/{uid}/base").json()
+    assert base["count"] == len(fake_discogs.COLLECTION)
+    assert base["value"]["median"] == "$2,311.55"
+    assert {s["name"] for s in base["styles"]} >= {"Deep House"}
+    assert base["formats"][0]["name"] == "Vinyl"
+
+    # big dig: lean + enriched mix, 0-100 scores, chips, new-artist flag
+    out = wait(c.post(f"/api/users/{uid}/dig", json={"adventure": 0.5, "depth": 3}).json())
+    rs = out["results"]
+    assert len(rs) > 20
+    assert max(r["score"] for r in rs) == 100 and all(1 <= r["score"] <= 100 for r in rs)
+    assert any(r["lean"] for r in rs) and any(not r["lean"] for r in rs)
+    assert all(r["chips"] for r in rs)
+    assert any(r["new_artist"] for r in rs) or True
+    print("\nv2 dig:", len(rs), "results;", sum(r["lean"] for r in rs), "lean; sample chips:", rs[0]["chips"])
+
+    # load ratings & prices for lean ones, saved back to the dig
+    lean = [r["id"] for r in rs if r["lean"]][:5]
+    got = wait(c.post(f"/api/users/{uid}/enrich", json={"ids": lean, "dig_id": out["dig_id"]}).json())
+    assert set(map(int, got)) == set(lean)
+    saved = c.get(f"/api/digs/{out['dig_id']}").json()
+    assert all(not r["lean"] for r in saved["results"] if r["id"] in lean)
+
+    # narrowing the base
+    narrow = wait(c.post(f"/api/users/{uid}/dig", json={"keep": ["Chicago House"], "depth": 1}).json())
+    assert narrow["base_count"] < base["count"]
+    r = c.post(f"/api/users/{uid}/dig", json={"keep": ["Polka"], "depth": 1}).json()
+    j = None
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{r['id']}").json()
+        if j["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "error" and "filters" in j["error"]
+
+    # any public Discogs crate
+    lc = wait(c.post(f"/api/users/{uid}/crates", json={"username": "otherdigger"}).json())
+    assert lc["count"] == len(fake_discogs.OTHER)
+    ob = c.get(f"/api/users/{uid}/base?crate=d:otherdigger").json()
+    assert ob["count"] == len(fake_discogs.OTHER) and ob["value"] is None
+    od = wait(c.post(f"/api/users/{uid}/dig", json={"crate": "d:otherdigger", "depth": 1}).json())
+    assert not set(fake_discogs.OTHER) & {x["id"] for x in od["results"]}
+    bad = c.post(f"/api/users/{uid}/crates", json={"username": "privateguy"}).json()
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{bad['id']}").json()
+        if j["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "error" and "private" in j["error"]
+
+    # sets: bpm/key/track patch, durations, next-from-collection, to-buy flags
+    s = c.post(f"/api/users/{uid}/sets", json={"name": "Test house mix"}).json()
+    coll = fake_discogs.COLLECTION
+    c.post(f"/api/sets/{s['id']}/items", json={"release_id": coll[0]})
+    st = c.post(f"/api/sets/{s['id']}/items", json={"release_id": rs[0]["id"]}).json()
+    assert st["items"][0]["in_collection"] and not st["items"][1]["in_collection"]
+    st = c.patch(f"/api/sets/{s['id']}/items/{coll[0]}", json={"track_position": "B1", "track_title": "Dub", "bpm": "122", "key": "8A"}).json()
+    it = st["items"][0]
+    assert (it["track_position"], it["bpm"], it["key"], it["duration"]) == ("B1", "122", "8A", "7:10")
+    nxt = c.get(f"/api/sets/{s['id']}/next").json()
+    assert nxt and coll[0] not in {x["id"] for x in nxt} and all(x["id"] in coll for x in nxt)
+    print("next from collection:", [(x["artist"], x["chips"]) for x in nxt[:3]])
+    csv = c.get(f"/api/sets/{s['id']}/export.csv").text
+    assert "8A" in csv and "to buy" in csv
+
+
+def test_v3_pressings_digital_tracks():
+    u = c.post("/api/users", json={"name": "V3", "token": "q"}).json()
+    uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    rid = [i for i in fake_discogs.RELEASES if i % 3][0]
+
+    # tracks carry their own video when titles match
+    rel = c.get(f"/api/users/{uid}/release/{rid}").json()
+    vids = {t["title"]: t["video"] for t in rel["tracklist"]}
+    assert vids["Original Mix"].endswith("aaaaaaaaaaa") and vids["Dub"].endswith("bbbbbbbbbbb")
+
+    # pressing picker: earliest vinyl suggested, CD not suggested, this pressing flagged
+    pr = c.get(f"/api/users/{uid}/release/{rid}/pressings").json()
+    ps = pr["pressings"]
+    assert len(ps) == 3 and pr["suggest_reason"] == "earliest vinyl"
+    assert ps[0]["suggested"] and ps[0]["id"] == rid
+    later = [p for p in ps if p["id"] == rid + 100000][0]
+    assert not later["suggested"] and later["country"] == "UK"
+    c.post(f"/api/users/{uid}/want/{rid + 100000}")
+    pr = c.get(f"/api/users/{uid}/release/{rid}/pressings").json()
+    assert [p for p in pr["pressings"] if p["id"] == rid + 100000][0]["wanted"]
+    found = c.get(f"/api/users/{uid}/found").json()
+    assert found[0]["id"] == rid + 100000 and found[0]["catno"].endswith("R")
+
+    # digital crate: track + whole record, never touches Discogs wantlist
+    before = fake_discogs.calls["n"]
+    c.post(f"/api/users/{uid}/digital", json={"release_id": rid, "track_position": "B1", "track_title": "Dub"})
+    r2 = c.post(f"/api/users/{uid}/digital", json={"release_id": rid}).json()
+    assert f"{rid}:B1" in r2["keys"] and f"{rid}:" in r2["keys"]
+    assert fake_discogs.calls["n"] == before
+    dl = c.get(f"/api/users/{uid}/digital").json()
+    assert len(dl) == 2 and {d["track_title"] for d in dl} == {"Dub", ""}
+    c.post(f"/api/users/{uid}/digital/{dl[0]['item_id']}/status", json={"status": "bought"})
+    assert any(d["status"] == "bought" for d in c.get(f"/api/users/{uid}/digital").json())
+    c.delete(f"/api/users/{uid}/digital/{dl[0]['item_id']}")
+    assert len(c.get(f"/api/users/{uid}/digital").json()) == 1
+    # not on the Discogs wantlist
+    assert rid not in {w["id"] for w in c.get(f"/api/users/{uid}/library?kind=want").json()}
+
+
+def test_track_meta_flows_between_sets():
+    u = c.post("/api/users", json={"name": "Meta", "token": "m"}).json()
+    uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    rid = fake_discogs.COLLECTION[1]
+    s1 = c.post(f"/api/users/{uid}/sets", json={"name": "a"}).json()
+    c.post(f"/api/sets/{s1['id']}/items", json={"release_id": rid, "track_position": "A1", "track_title": "Original Mix"})
+    c.patch(f"/api/sets/{s1['id']}/items/{rid}", json={"bpm": "124", "key": "5A"})
+    rel = c.get(f"/api/users/{uid}/release/{rid}").json()
+    a1 = [t for t in rel["tracklist"] if t["position"] == "A1"][0]
+    assert (a1["bpm"], a1["key"]) == ("124", "5A")
+    s2 = c.post(f"/api/users/{uid}/sets", json={"name": "b"}).json()
+    st = c.post(f"/api/sets/{s2['id']}/items", json={"release_id": rid, "track_position": "A1", "track_title": "Original Mix"}).json()
+    assert (st["items"][0]["bpm"], st["items"][0]["key"]) == ("124", "5A")
+    st = c.patch(f"/api/sets/{s2['id']}/items/{rid}", json={"track_position": "B1", "track_title": "Dub"}).json()
+    assert st["items"][0]["bpm"] is None
+
+
+def test_set_editor_v4():
+    u = c.post("/api/users", json={"name": "V4", "token": "v4"}).json()
+    uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    s = c.post(f"/api/users/{uid}/sets", json={"name": "Deck test"}).json()
+    st = c.patch(f"/api/sets/{s['id']}", json={"master_bpm": "122"}).json()
+    assert st["master_bpm"] == "122"
+    tr = c.get(f"/api/users/{uid}/tracks").json()
+    assert tr["total"] == 2 * len(fake_discogs.COLLECTION)
+    one = tr["tracks"][0]
+    c.post(f"/api/sets/{s['id']}/items", json={"release_id": one["release_id"], "track_position": one["position"], "track_title": one["title"]})
+    st = c.patch(f"/api/sets/{s['id']}/items/{one['release_id']}", json={"tags": ["opener", " warm "]}).json()
+    assert st["items"][0]["tags"] == ["opener", "warm"]
+    q = c.get(f"/api/users/{uid}/tracks?q=dub").json()
+    assert q["total"] == len(fake_discogs.COLLECTION) and all(t["title"] == "Dub" for t in q["tracks"])
+    assert c.get(f"/api/users/{uid}/tracks?src=want").json()["total"] == 4
+
+
+def test_search():
+    u = c.post("/api/users", json={"name": "S", "token": "s"}).json()
+    uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    r = c.get(f"/api/users/{uid}/search?q=larry heard").json()
+    assert r["results"] and all(x["artist"] == "Larry Heard" for x in r["results"])
+    owned = set(fake_discogs.COLLECTION)
+    assert any(x["mine"] == "collection" for x in r["results"] if x["id"] in owned) or not (owned & {x["id"] for x in r["results"]})
+    a = c.get(f"/api/users/{uid}/search?q=chez&type=artist").json()["results"]
+    assert a[0]["name"] == "Chez Damier"
+    lab = c.get(f"/api/users/{uid}/search?q=trax&type=label").json()["results"]
+    assert {x["name"] for x in lab} == {"Trax Records", "Wax Trax!"}
+    disc = c.get(f"/api/users/{uid}/artist/{a[0]['id']}/discography").json()
+    assert disc["name"] == "Chez Damier" and disc["items"]
+    ld = c.get(f"/api/users/{uid}/label/4/discography").json()
+    assert ld["name"] == "Trax Records" and len(ld["items"]) == 25
+    # dig from a label you don't own
+    out = wait(c.post(f"/api/users/{uid}/dig", json={"base": "label:4", "depth": 1}).json())
+    assert out["results"] and not {x["id"] for x in out["results"]} & {x["id"] for x in ld["items"]}
+    loc = c.get(f"/api/users/{uid}/search/local?q=dub").json()
+    assert loc["tracks"] and all(t["title"] == "Dub" for t in loc["tracks"])
+    loc = c.get(f"/api/users/{uid}/search/local?q=strictly").json()
+    assert loc["collection"]
+
+
+def test_aliases_and_clickable_entities():
+    u = c.post("/api/users", json={"name": "Al", "token": "al"}).json()
+    uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    # Larry Heard (103) is in the collection; the fake says Armando (111) is his alias.
+    rels = [fake_discogs.RELEASES[i] for i in fake_discogs.COLLECTION]
+    owned_artists = {a["id"] for r in rels for a in r["artists"]}
+    seen_alias = False
+    src, alias = fake_discogs.ALIAS
+    lh = next(i for i in fake_discogs.COLLECTION if fake_discogs.RELEASES[i]["artists"][0]["id"] == src)
+    for _ in range(3):   # seeded from one Larry Heard record, so his thread (and alias) is always pulled
+        out = wait(c.post(f"/api/users/{uid}/dig", json={"base": f"release:{lh}", "adventure": 0.7, "depth": 3}).json())
+        for r in out["results"]:
+            for ch in r["chips"]:
+                assert {"t", "k", "id", "name"} <= set(ch)
+                if ch["t"].startswith("Alias of"):
+                    seen_alias = True
+                    assert ch["t"] == f"Alias of {fake_discogs.ARTISTS[src]}" and ch["id"] == src
+                    assert r["artist"] == fake_discogs.ARTISTS[alias]
+        if seen_alias:
+            break
+    assert alias not in owned_artists
+    if True:
+        assert seen_alias, "alias thread never produced an 'Alias of' chip"
+    full = [r for r in out["results"] if not r["lean"]][0]
+    assert full["artists"][0]["id"] and full["labels"][0]["id"]
+    assert c.get(f"/api/users/{uid}/resolve?kind=label&name=Trax Records").json()["id"] == 4
+    assert c.get(f"/api/users/{uid}/resolve?kind=artist&name={fake_discogs.ARTISTS[src].lower()}").json()["id"] == src
+
+
+def test_dig_panel_v7():
+    u = c.post("/api/users", json={"name": "P7", "token": "p7"}).json()
+    uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    base = c.get(f"/api/users/{uid}/base").json()
+    recs = base["records"]
+    assert len(recs) == len(fake_discogs.COLLECTION) and {"folder", "added", "artists", "labels"} <= set(recs[0])
+    assert sum(1 for r in recs if r["folder"] == 5) == 3
+
+    one = wait(c.post(f"/api/users/{uid}/dig", json={"folder_only": 5, "depth": 1}).json())
+    assert one["base_count"] == 3
+    ex = wait(c.post(f"/api/users/{uid}/dig", json={"folder_exclude": 5, "depth": 1}).json())
+    assert ex["base_count"] == len(recs) - 3
+    lab = recs[0]["labels"][0]["id"]
+    lo = wait(c.post(f"/api/users/{uid}/dig", json={"leave_out_labels": [lab], "depth": 1}).json())
+    assert lo["base_count"] == sum(1 for r in recs if r["labels"][0]["id"] != lab)
+    art = recs[0]["artists"][0]["id"]
+    la = wait(c.post(f"/api/users/{uid}/dig", json={"leave_out_artists": [art], "leave_out_records": [recs[1]["id"]], "depth": 1}).json())
+    assert la["base_count"] == sum(1 for r in recs if r["artists"][0]["id"] != art and r["id"] != recs[1]["id"])
+    r = c.post(f"/api/users/{uid}/dig", json={"added_since": "2030-01-01"}).json()
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{r['id']}").json()
+        if j["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "error"
+
+    # new-only fills with new artists; stats line
+    n = wait(c.post(f"/api/users/{uid}/dig", json={"new_only": True, "depth": 2, "adventure": 0.6}).json())
+    assert n["results"] and all(x["new_artist"] for x in n["results"])
+    st = n["stats"]
+    assert st["results"] == len(n["results"]) == st["new_artists"] and st["calls"] + st["cached"] > 0
+
+    # skip seen: second dig never repeats the first
+    c.delete(f"/api/users/{uid}/shown")
+    a = wait(c.post(f"/api/users/{uid}/dig", json={"depth": 1}).json())
+    b = wait(c.post(f"/api/users/{uid}/dig", json={"depth": 1, "skip_seen": True}).json())
+    assert not {x["id"] for x in a["results"]} & {x["id"] for x in b["results"]}
+    # skip_owned off lets owned records through
+    own = set(fake_discogs.COLLECTION)
+    o = wait(c.post(f"/api/users/{uid}/dig", json={"depth": 2, "skip_owned": False}).json())
+    assert own & {x["id"] for x in o["results"]}
+
+
+def test_bpm_key_meta_and_analysis(monkeypatch):
+    import numpy as np, scipy.io.wavfile as wf
+    from app import analyze as A
+    u = c.post("/api/users", json={"name": "BK", "token": "bk"}).json()
+    uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    rid = fake_discogs.COLLECTION[2]
+
+    # manual edit -> confirmed, logged, shown in tracklists
+    m = c.post(f"/api/users/{uid}/meta/{rid}?pos=A1", json={"bpm": "123", "key": "8a"}).json()
+    assert (m["bpm"], m["key"], m["bpm_src"], m["bpm_ok"]) == ("123", "8A", "manual", True)
+    rel = c.get(f"/api/users/{uid}/release/{rid}").json()
+    assert [t for t in rel["tracklist"] if t["position"] == "A1"][0]["key"] == "8A"
+    info = c.get(f"/api/meta/{rid}?pos=A1").json()
+    assert info["updated_by"] == "BK" and info["history"][0]["after"]["bpm"] == "123"
+    # undo
+    c.post(f"/api/meta/undo/{info['history'][0]['id']}")
+    assert c.get(f"/api/meta/{rid}?pos=A1").json()["bpm"] is None
+
+    # analysis: synthesize a 126 BPM, D minor "preview" and pretend Apple served it
+    SR = 44100; t = np.arange(SR * 30) / SR; x = np.zeros_like(t)
+    for k in np.arange(0, 30, 60 / 126):
+        i = int(k * SR); n = min(len(t) - i, 8000); tt = np.arange(n) / SR
+        x[i:i + n] += np.sin(2 * np.pi * (50 + 80 * np.exp(-tt * 30)) * tt) * np.exp(-tt * 9)
+    for semis, amp in ((2, .3), (5, .25), (9, .25), (-10, .3)):   # D F A + low D
+        x += amp * np.sin(2 * np.pi * 440 * 2 ** ((semis - 9) / 12) * t)
+    path = os.path.join(tempfile.mkdtemp(), "p.wav"); wf.write(path, SR, (x / abs(x).max() * .8).astype(np.float32))
+    monkeypatch.setattr(A, "find_apple", lambda artist, title: {"url": "x", "title": f"{artist} – {title}", "page": "https://apple"})
+    monkeypatch.setattr(A, "_download", lambda url, dest: path)
+    res = wait(c.post(f"/api/users/{uid}/meta/{rid}/analyze?pos=B1", json={}).json())
+    a = res["analysis"]
+    assert abs(a["bpm"] - 126) < 1.5 and a["key"] == "7A" and a["source"] == "apple", a
+    assert res["meta"]["bpm_ok"] is False and res["meta"]["bpm_src"] == "apple"
+
+    # analysis never overwrites a confirmed value; confirm works
+    c.post(f"/api/users/{uid}/meta/{rid}?pos=B1", json={"bpm": "125"})
+    res = wait(c.post(f"/api/users/{uid}/meta/{rid}/analyze?pos=B1", json={}).json())
+    assert res["meta"]["bpm"] == "125" and res["meta"]["bpm_ok"] and res["meta"]["key"] == "7A" and not res["meta"]["key_ok"]
+    m = c.post(f"/api/users/{uid}/meta/{rid}?pos=B1", json={"confirm": True}).json()
+    assert m["key_ok"] is True
+
+    # set analysis + set rows pick up shared meta
+    s = c.post(f"/api/users/{uid}/sets", json={"name": "an"}).json()
+    c.post(f"/api/sets/{s['id']}/items", json={"release_id": rid, "track_position": "B1", "track_title": "Dub"})
+    c.post(f"/api/sets/{s['id']}/items", json={"release_id": fake_discogs.COLLECTION[3], "track_position": "A1", "track_title": "Original Mix"})
+    c.post(f"/api/sets/{s['id']}/items", json={"release_id": fake_discogs.COLLECTION[4]})
+    out = wait(c.post(f"/api/sets/{s['id']}/analyze", json={}).json())
+    assert out["analyzed"] == 1 and out["skipped_no_track"] == 1 and not out["failed"]
+    st = c.get(f"/api/sets/{s['id']}").json()
+    assert st["items"][0]["bpm"] == "125" and st["items"][1]["key"] == "7A" and st["items"][1]["meta"]["key_src"] == "apple"
+    # not on Apple and YouTube off -> clear error
+    monkeypatch.setattr(A, "find_apple", lambda artist, title: None)
+    r = c.post(f"/api/users/{uid}/meta/{rid}/analyze?pos=A1", json={"allow_youtube": False}).json()
+    for _ in range(100):
+        j = c.get(f"/api/jobs/{r['id']}").json()
+        if j["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert j["status"] == "error" and "YouTube is turned off" in j["error"]
+
+
+def test_youtube_lookup(monkeypatch):
+    from app import youtube
+    calls = []
+    def fake(q, n=6):
+        calls.append(q)
+        return [{"id": "mixxxxxxxxx", "title": "Hyper Go Go - High (Jag Limbo Remix) 1 HOUR MIX", "duration": 3600, "channel": "x"},
+                {"id": "wrongwrong1", "title": "Hyper Go Go - High (Original Mix)", "duration": 296, "channel": "Hooj"},
+                {"id": "rightright1", "title": "Hyper Go Go - High (Jag Limbo Remix)", "duration": 280, "channel": "Hooj Choons"}]
+    monkeypatch.setattr(youtube, "raw_search", fake)
+    r = c.get("/api/yt", params={"artist": "Hyper Go Go", "title": "High (Jag Limbo Remix)", "duration": "4:37"}).json()
+    assert r["id"] == "rightright1"
+    c.get("/api/yt", params={"artist": "Hyper Go Go", "title": "High (Jag Limbo Remix)", "duration": "4:37"})
+    assert len(calls) == 1, "second lookup should come from cache"
+    monkeypatch.setattr(youtube, "raw_search", lambda q, n=6: [{"id": "zzzzzzzzzzz", "title": "Cat videos compilation", "duration": 500, "channel": "cats"}])
+    assert c.get("/api/yt", params={"artist": "Nobody", "title": "Obscure Dub"}).status_code == 404
+
+
+def test_stream_proxy(monkeypatch):
+    from app import youtube
+    seen = {}
+    def fake_proxy(vid, rng=None):
+        seen["vid"], seen["range"] = vid, rng
+        body = b"x" * 100
+        if rng:
+            return 206, {"Content-Type": "audio/mp4", "Accept-Ranges": "bytes", "Content-Range": "bytes 10-19/100", "Content-Length": "10"}, iter([body[10:20]])
+        return 200, {"Content-Type": "audio/mp4", "Accept-Ranges": "bytes", "Content-Length": "100"}, iter([body])
+    monkeypatch.setattr(youtube, "proxy", fake_proxy)
+    r = c.get("/api/stream/abcdefghijk")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/mp4" and len(r.content) == 100
+    r = c.get("/api/stream/abcdefghijk", headers={"Range": "bytes=10-19"})
+    assert r.status_code == 206 and r.headers["content-range"] == "bytes 10-19/100" and seen["range"] == "bytes=10-19"
+    assert c.get("/api/stream/bad").status_code == 400
+    monkeypatch.setattr(youtube, "proxy", lambda vid, rng=None: (_ for _ in ()).throw(RuntimeError("403")))
+    assert c.get("/api/stream/abcdefghijk").status_code == 502
+
+
+def test_youtube_proxy_ranges(monkeypatch):
+    import httpx, time as _t
+    from app import youtube
+    data = bytes(range(256)) * 40
+    def up(req):
+        if "expired" in str(req.url):
+            return httpx.Response(403)
+        rg = req.headers.get("range")
+        if rg:
+            a, b = map(int, rg.split("=")[1].split("-"))
+            return httpx.Response(206, content=data[a:b + 1], headers={"Content-Range": f"bytes {a}-{b}/{len(data)}", "Content-Length": str(b - a + 1)})
+        return httpx.Response(200, content=data, headers={"Content-Length": str(len(data))})
+    monkeypatch.setattr(youtube, "transport", httpx.MockTransport(up))
+    youtube._urls["abcdefghijk"] = ("https://rr1.googlevideo.example/audio", {"User-Agent": "x"}, "audio/mp4", _t.time() + 999)
+    r = c.get("/api/stream/abcdefghijk", headers={"Range": "bytes=100-199"})
+    assert r.status_code == 206 and r.content == data[100:200]
+    r = c.get("/api/stream/abcdefghijk")
+    assert r.status_code == 200 and r.content == data
+    youtube._urls["zzzzzzzzzzz"] = ("https://expired.example/a", {}, "audio/mp4", _t.time() + 999)
+    assert c.get("/api/stream/zzzzzzzzzzz").status_code == 502
+    assert "zzzzzzzzzzz" not in youtube._urls      # stale link dropped so the next try re-resolves

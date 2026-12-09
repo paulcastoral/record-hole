@@ -1,0 +1,9 @@
+services:
+  recordhole:
+    build: .
+    container_name: recordhole
+    restart: unless-stopped
+    ports:
+      - "8077:8077"
+    volumes:
+      - ./data:/data

@@ -1,0 +1,224 @@
+"""BPM + key from audio, on your own machine (CPU, a few seconds per track).
+
+Sources, in order:
+  1. Apple's public 30-second preview (clean, legit), when the track is on Apple Music.
+  2. YouTube (optional fallback): the track's video linked on Discogs, else a YouTube search.
+     Vinyl rips can be a little off-speed, so results are labelled with their source and stay
+     "unconfirmed" until a person checks them.
+
+Analysis uses Essentia (RhythmExtractor2013 + KeyExtractor with the EDM key profile) when installed,
+falling back to a small numpy/scipy implementation.
+"""
+import difflib
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+
+import httpx
+import numpy as np
+
+SR = 44100
+
+CAMELOT = {  # (tonic, scale) -> Camelot
+    ("Ab", "minor"): "1A", ("B", "major"): "1B", ("Eb", "minor"): "2A", ("F#", "major"): "2B",
+    ("Bb", "minor"): "3A", ("Db", "major"): "3B", ("F", "minor"): "4A", ("Ab", "major"): "4B",
+    ("C", "minor"): "5A", ("Eb", "major"): "5B", ("G", "minor"): "6A", ("Bb", "major"): "6B",
+    ("D", "minor"): "7A", ("F", "major"): "7B", ("A", "minor"): "8A", ("C", "major"): "8B",
+    ("E", "minor"): "9A", ("G", "major"): "9B", ("B", "minor"): "10A", ("D", "major"): "10B",
+    ("F#", "minor"): "11A", ("A", "major"): "11B", ("Db", "minor"): "12A", ("E", "major"): "12B",
+}
+ENHARMONIC = {"G#": "Ab", "D#": "Eb", "A#": "Bb", "C#": "Db", "Gb": "F#", "Cb": "B", "Fb": "E", "E#": "F", "B#": "C"}
+NOTES = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+
+
+class AnalyzeError(ValueError):
+    pass
+
+
+def camelot(tonic, scale):
+    t = ENHARMONIC.get(tonic, tonic)
+    return CAMELOT.get((t, scale))
+
+
+def _norm(s):
+    s = re.sub(r"\(.*?\)|\[.*?\]", " ", (s or "").lower())
+    return re.sub(r"[^a-z0-9]+", " ", s).strip()
+
+
+def _sim(a, b):
+    a, b = _norm(a), _norm(b)
+    if not a or not b:
+        return 0.0
+    if a in b or b in a:
+        return 1.0
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+
+# ------------------------------------------------------------------ fetching audio
+def find_apple(artist, title):
+    """Best-matching Apple preview, or None. Matching is strict: a wrong track is worse than none."""
+    try:
+        r = httpx.get("https://itunes.apple.com/search", timeout=12,
+                      params={"term": f"{artist} {title}", "media": "music", "entity": "song", "limit": 10})
+        hits = r.json().get("results", [])
+    except Exception:
+        return None
+    best, score = None, 0
+    for h in hits:
+        if not h.get("previewUrl"):
+            continue
+        s = _sim(title, h.get("trackName")) * 0.6 + _sim(artist, h.get("artistName")) * 0.4
+        if s > score:
+            best, score = h, s
+    if not best or score < 0.72:
+        return None
+    return {"url": best["previewUrl"], "title": f'{best.get("artistName")} – {best.get("trackName")}',
+            "page": best.get("trackViewUrl")}
+
+
+def _download(url, dest):
+    with httpx.stream("GET", url, timeout=30, follow_redirects=True) as r:
+        r.raise_for_status()
+        with open(dest, "wb") as f:
+            for chunk in r.iter_bytes():
+                f.write(chunk)
+    return dest
+
+
+def fetch_youtube(query_or_url, workdir):
+    """Download audio with yt-dlp. Returns (path, title, url)."""
+    try:
+        import yt_dlp
+    except ImportError as e:
+        raise AnalyzeError("yt-dlp isn't installed") from e
+    target = query_or_url if query_or_url.startswith("http") else f"ytsearch1:{query_or_url}"
+    opts = {"format": "bestaudio[filesize<40M]/bestaudio/best", "outtmpl": os.path.join(workdir, "yt.%(ext)s"),
+            "quiet": True, "no_warnings": True, "noplaylist": True, "max_filesize": 60_000_000,
+            "match_filter": lambda info, incomplete=False: "too long" if (info.get("duration") or 0) > 1500 else None}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(target, download=True)
+        if info.get("entries"):
+            info = info["entries"][0]
+        path = ydl.prepare_filename(info)
+    if not os.path.exists(path):
+        cands = [os.path.join(workdir, f) for f in os.listdir(workdir) if f.startswith("yt.")]
+        if not cands:
+            raise AnalyzeError("YouTube download failed")
+        path = cands[0]
+    return path, info.get("title"), info.get("webpage_url")
+
+
+def decode(path, start=None, seconds=None):
+    """Any audio file -> mono float32 at 44.1 kHz via ffmpeg."""
+    if not shutil.which("ffmpeg"):
+        raise AnalyzeError("ffmpeg isn't installed")
+    cmd = ["ffmpeg", "-v", "error"]
+    if start:
+        cmd += ["-ss", str(start)]
+    cmd += ["-i", path]
+    if seconds:
+        cmd += ["-t", str(seconds)]
+    cmd += ["-ac", "1", "-ar", str(SR), "-f", "f32le", "-"]
+    out = subprocess.run(cmd, capture_output=True, timeout=120)
+    if out.returncode != 0 or not out.stdout:
+        raise AnalyzeError("Couldn't decode the audio")
+    return np.frombuffer(out.stdout, dtype=np.float32)
+
+
+def duration(path):
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                             capture_output=True, text=True, timeout=30)
+        return float(out.stdout.strip())
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------------ analysis
+def analyze_samples(x):
+    if len(x) < SR * 8:
+        raise AnalyzeError("Not enough audio to analyze")
+    try:
+        import essentia.standard as es
+        bpm, _beats, conf, _, _ = es.RhythmExtractor2013(method="multifeature")(x)
+        key, scale, strength = es.KeyExtractor(profileType="edma")(x)
+        return {"bpm": float(bpm), "bpm_conf": float(min(conf / 5.32, 1.0)),
+                "tonic": key, "scale": scale, "key_conf": float(strength), "engine": "essentia"}
+    except ImportError:
+        return _analyze_numpy(x)
+
+
+def _analyze_numpy(x):
+    """Fallback: onset-envelope autocorrelation for tempo; chroma + key profiles for key."""
+    from scipy.signal import stft
+    hop = 512
+    f, t, Z = stft(x, fs=SR, nperseg=2048, noverlap=2048 - hop)
+    mag = np.abs(Z)
+    # tempo
+    flux = np.maximum(np.diff(np.log1p(mag), axis=1), 0).sum(axis=0)
+    flux = flux - flux.mean()
+    ac = np.correlate(flux, flux, "full")[len(flux) - 1:]
+    fps = SR / hop
+    lags = np.arange(len(ac))
+    bpms = 60 * fps / np.maximum(lags, 1)
+    ok = (bpms >= 70) & (bpms <= 180)
+    lag = lags[ok][np.argmax(ac[ok])]
+    bpm = 60 * fps / lag
+    conf = float(ac[lag] / (ac[0] + 1e-9))
+    # key
+    freqs = f[1:]
+    pc = np.round(12 * np.log2(freqs / 440.0) + 9).astype(int) % 12
+    band = (freqs > 60) & (freqs < 5000)
+    chroma = np.array([mag[1:][band & (pc == i)].sum() for i in range(12)])
+    chroma = chroma / (chroma.sum() + 1e-9)
+    major = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+    minor = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
+    best = (-2, None, None)
+    for i in range(12):
+        for prof, scale in ((major, "major"), (minor, "minor")):
+            r = np.corrcoef(chroma, np.roll(prof, i))[0, 1]
+            if r > best[0]:
+                best = (r, NOTES[i], scale)
+    return {"bpm": float(bpm), "bpm_conf": max(0.0, min(conf, 1.0)), "tonic": best[1], "scale": best[2],
+            "key_conf": float(max(best[0], 0)), "engine": "numpy"}
+
+
+def tidy(res):
+    """Round, add Camelot, and flag likely half/double-time readings."""
+    bpm = res["bpm"]
+    alt = None
+    if bpm < 88:
+        alt = bpm * 2
+    elif bpm > 165:
+        alt = bpm / 2
+    cam = camelot(res["tonic"], res["scale"])
+    return {**res, "bpm": round(bpm, 1), "alt_bpm": round(alt, 1) if alt else None, "key": cam,
+            "key_name": f'{ENHARMONIC.get(res["tonic"], res["tonic"])} {res["scale"]}'}
+
+
+def analyze_track(artist, title, video_url=None, allow_youtube=True, progress=lambda m: None):
+    """Find audio for a track and analyze it. Returns a dict with bpm, key (Camelot), source info."""
+    work = tempfile.mkdtemp(prefix="rh-")
+    try:
+        progress("Looking for an Apple preview")
+        ap = find_apple(artist, title)
+        if ap:
+            path = _download(ap["url"], os.path.join(work, "preview.m4a"))
+            progress("Analyzing the Apple preview")
+            res = tidy(analyze_samples(decode(path)))
+            return {**res, "source": "apple", "source_title": ap["title"], "source_url": ap["page"]}
+        if not allow_youtube:
+            raise AnalyzeError("Not on Apple Music, and YouTube is turned off")
+        progress("Not on Apple. Grabbing the YouTube audio")
+        path, ytitle, yurl = fetch_youtube(video_url or f"{artist} {title}", work)
+        d = duration(path) or 0
+        # Skip intros: analyze up to 2 minutes from ~25% in.
+        start = max(0, d * 0.25) if d > 150 else 0
+        progress("Analyzing the YouTube audio")
+        res = tidy(analyze_samples(decode(path, start=start, seconds=120)))
+        return {**res, "source": "youtube" if video_url else "youtube_search", "source_title": ytitle,
+                "source_url": yurl}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

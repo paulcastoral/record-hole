@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Record Hole</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/style.css">
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("recordhole.theme")) || "hole"; } catch (e) {}</script>
+</head>
+<body>
+<header>
+  <div class="brand">record<span>hole</span></div>
+  <nav>
+    <button data-view="dig" class="on">Dig</button>
+    <button data-view="library">Collections</button>
+    <button data-view="digital">Digital crate</button>
+    <button data-view="sets">Sets</button>
+  </nav>
+  <input id="gSearch" class="gsearch" placeholder="🔍  Search Discogs & your crates   /" autocomplete="off">
+  <div class="who">
+    <select id="userSel"></select>
+    <button id="syncBtn" class="ghost" title="Pull your collection and wantlist from Discogs">Sync</button>
+    <button id="addUserBtn" class="ghost" title="Add a person">＋</button>
+    <button id="settingsBtn" class="ghost" title="Settings">⚙</button>
+  </div>
+</header>
+<div id="syncBar" class="progress hidden"><div></div><span></span></div>
+
+<main>
+  <!-- onboarding / add user -->
+  <section id="view-setup" class="view hidden">
+    <div class="setup">
+      <h1>Connect a Discogs account</h1>
+      <p>Each person on this server adds their own token. Get one at
+        <a href="https://www.discogs.com/settings/developers" target="_blank">Discogs → Settings → Developers</a>
+        → <em>Generate new token</em>. It stays on this machine.</p>
+      <label>Name <input id="newName" placeholder="Paul"></label>
+      <label>Discogs token <input id="newToken" placeholder="paste token" autocomplete="off"></label>
+      <div class="row"><button id="saveUser">Connect</button><button id="cancelUser" class="ghost">Cancel</button></div>
+      <p id="setupErr" class="err"></p>
+    </div>
+  </section>
+
+  <!-- dig -->
+  <section id="view-dig" class="view dig">
+    <aside class="side">
+      <p class="muted intro">Suggestions from a Discogs collection, wantlist, or one record you love. Follows the producers,
+        remixers and labels behind the records to find artists you haven't met yet.</p>
+
+      <div class="panel">
+        <h5>Whose crate</h5>
+        <select id="crateSel"></select>
+        <div id="otherRow" class="row hidden"><input id="otherUser" placeholder="Discogs username"><button id="loadCrate">Load</button></div>
+        <p class="hint">Your own crate, a friend's on this server, or any collector's public collection. What you already own is always skipped.</p>
+        <div class="statbox">
+          <div class="row" style="justify-content:space-between">
+            <b id="ownStat" class="mono"></b><button id="syncBtn2" class="ghost sm">Refresh</button>
+          </div>
+          <div id="syncStat" class="mono muted"></div>
+          <div id="valueStat" class="mono muted"></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <h5>Base suggestions on</h5>
+        <div class="seg" id="baseSeg">
+          <button data-base="collection" class="on">Collection</button><button data-base="want">Wantlist</button><button data-base="both">Both</button><button data-base="one">One record</button>
+        </div>
+        <div id="oneRow" class="hidden"><input id="oneRec" list="oneList" placeholder="Start typing a record…"><datalist id="oneList"></datalist></div>
+      </div>
+
+      <div class="panel">
+        <h5 class="row" style="justify-content:space-between">Narrow the base <span><button id="clearBase" class="more hidden">Clear</button> <span id="baseCount" class="mono accent"></span></span></h5>
+        <label class="lbl">Styles</label>
+        <div id="styleChips" class="tri"></div>
+        <p class="hint">Tap to keep only · again to leave out · again to clear</p>
+        <label class="lbl">Artist, label or title contains</label>
+        <input id="baseText" placeholder="e.g. Prescription">
+        <div class="row two">
+          <div><label class="lbl">Years</label><div class="row"><input id="yFrom" placeholder="From" class="yr"> – <input id="yTo" placeholder="To" class="yr"></div></div>
+          <div><label class="lbl">Format</label><select id="fmtSel"><option>Any</option></select></div>
+        </div>
+        <div id="ownOnly">
+          <div class="row two">
+            <div><label class="lbl">Only this folder</label><select id="folderOnly"></select></div>
+            <div><label class="lbl">Leave out folder</label><select id="folderEx"></select></div>
+          </div>
+          <label class="lbl">Added since</label>
+          <input id="addedSince" type="date">
+        </div>
+        <label class="lbl">Leave out records, artists or labels</label>
+        <button id="browseBtn" class="ghost wide0">▦ Browse the crate</button>
+        <div id="loChips" class="tags"></div>
+      </div>
+
+      <div class="panel">
+        <label class="lbl" style="margin-top:0">Discovery</label>
+        <div class="seg" id="discSeg"><button data-adv="15">Familiar</button><button data-adv="45" class="on">Balanced</button><button data-adv="80">Down the hole</button></div>
+        <p id="discHint" class="hint"></p>
+        <details class="fine"><summary class="hint">Fine-tune</summary>
+          <input type="range" id="adv" min="0" max="100" value="45">
+          <div class="ends"><i>close to home</i><i>rabbit hole</i></div></details>
+        <label class="lbl">Dig depth</label>
+        <select id="depthSel"><option value="1">Quick (~35 calls · 40 results)</option><option value="2" selected>Normal (~60 calls · 80 results)</option><option value="3">Deep (~95 calls · 120 results)</option></select>
+        <div class="checks">
+          <label class="check"><input type="checkbox" id="optOwned" checked> Skip what I own or want</label>
+          <label class="check"><input type="checkbox" id="optSeen"> Skip records I've been shown before <a id="resetSeen" class="more">reset</a></label>
+          <label class="check"><input type="checkbox" id="optNew"> New-to-me artists only</label>
+          <label class="check"><input type="checkbox" id="optVinyl"> Has vinyl release</label>
+        </div>
+        <button id="digBtn" class="big wide">Dig</button>
+        <p id="digDone" class="mono muted done"></p>
+        <label class="lbl">Past digs</label>
+        <select id="pastSel"><option value="">—</option></select>
+      </div>
+    </aside>
+
+    <div class="digmain">
+      <div id="digBar" class="progress hidden"><div></div><span></span></div>
+      <p id="basedOn" class="muted"></p>
+      <details id="taste" class="taste hidden">
+        <summary><div><h5>Your taste profile</h5><span id="tasteLine" class="muted"></span></div><span class="caret">⌄</span></summary>
+        <div id="tasteBody" class="tastebody"></div>
+      </details>
+      <div id="resStyles" class="stylebar"></div>
+      <div id="toolbar" class="toolbar hidden">
+        <label class="check"><input type="checkbox" id="loadDetails"> Load ratings &amp; prices</label>
+        <button id="playAll" class="ghost">▶ Play all</button>
+        <label class="sort">Sort <select id="sortSel">
+          <option value="score">Best match</option><option value="newart">New artists first</option>
+          <option value="want">Most wanted</option><option value="demand">Most in demand (want + have)</option>
+          <option value="ratio">Want / have ratio</option><option value="rated">Highest rated</option>
+          <option value="cheap">Cheapest</option><option value="fewsale">Fewest for sale</option>
+          <option value="rare">Rarest (fewest have)</option><option value="new">Newest first</option>
+          <option value="old">Oldest first</option><option value="artist">Artist A to Z</option></select></label>
+        <span id="sortHint" class="hint" style="margin:0"></span>
+      </div>
+      <h5 id="resCount"></h5>
+      <div id="results" class="rgrid"></div>
+      <p id="digEmpty" class="empty">Pick a crate and a base, then hit <b>Dig</b>.</p>
+    </div>
+  </section>
+
+  <!-- search -->
+  <section id="view-search" class="view hidden">
+    <div class="libbar"><input id="sQ" placeholder="🔍  Artist, record, label, catalog number…" autocomplete="off"><button id="sGo">Search</button></div>
+    <div class="seg stabs" id="sTabs"><button data-t="release" class="on">Releases</button><button data-t="artist">Artists</button><button data-t="label">Labels</button><button data-t="local">Yours</button></div>
+    <div id="sHead"></div>
+    <div id="sBody"></div>
+    <div style="text-align:center;margin:18px 0"><button id="sMore" class="ghost hidden">Load more</button></div>
+  </section>
+
+  <!-- collections -->
+  <section id="view-library" class="view hidden">
+    <div class="ctabs" id="libTabs">
+      <button data-kind="collection" class="on">Collection</button><button data-kind="want">Wantlist</button><button data-kind="found">Found</button>
+    </div>
+    <a class="credit" href="https://www.discogs.com" target="_blank">Data provided by Discogs.</a>
+    <p id="libSummary" class="muted libsum"></p>
+    <div class="libbar">
+      <input id="libFilter" placeholder="🔍  Search artists, titles and labels">
+      <select id="libSort">
+        <option value="added">Recently added</option><option value="artist">Artist A–Z</option><option value="title">Title A–Z</option>
+        <option value="label">Label</option><option value="new">Year, newest</option><option value="old">Year, oldest</option>
+        <option value="shuffle">Shuffled</option></select>
+      <button id="libShuffle" class="ghost" title="Shuffle">⤮</button>
+    </div>
+    <div id="libStyles" class="stylebar"></div>
+    <div id="libCount" class="mono muted" style="font-size:12px;margin:2px 0 10px"></div>
+    <div id="library" class="tiles"></div>
+  </section>
+
+  <!-- digital crate -->
+  <section id="view-digital" class="view hidden">
+    <div class="controls">
+      <div class="tabs" id="digTabs"><button data-st="want" class="on">To get</button><button data-st="bought">Got it</button><button data-st="all">All</button></div>
+      <input id="digFilter" placeholder="Filter…">
+      <button id="digCsv" class="ghost">Export CSV</button>
+      <span class="muted">Records and tracks you want digitally. Local only: nothing here touches your Discogs wantlist.</span>
+    </div>
+    <div id="digitalList" class="dlist"></div>
+  </section>
+
+  <!-- settings -->
+  <section id="view-settings" class="view hidden"><div class="settings"><h2 style="margin:0 0 14px">Settings</h2><div id="settingsBody"></div></div></section>
+
+  <!-- sets -->
+  <section id="view-sets" class="view hidden">
+    <div class="setsgrid">
+      <aside class="side small">
+        <h5>Library</h5>
+        <ul class="nav"><li id="goColl">▤ Collection <span id="collN" class="muted"></span></li><li id="goTracks">≡ Tracks</li></ul>
+        <h5 class="row" style="justify-content:space-between">Sets <button id="newSetToggle" class="ghost sm">＋</button></h5>
+        <div id="newSetRow" class="row hidden"><input id="newSetName" placeholder="Gig, mood…"><button id="newSetBtn">Add</button></div>
+        <ul id="setList" class="nav"></ul>
+      </aside>
+      <div id="setDetail" class="setdetail"><p class="empty">Make a set with ＋, then add records with ＋ from any card.</p></div>
+      <aside id="setSide" class="side right hidden">
+        <div class="seg tabs3" id="sideTabs"><button data-tab="next" class="on">Next</button><button data-tab="tracks">Tracklist</button><button data-tab="buy">To buy</button></div>
+        <div id="sideBody"></div>
+      </aside>
+    </div>
+  </section>
+</main>
+
+<!-- add-to-set modal -->
+<div id="modal" class="modal hidden">
+  <div class="box">
+    <h3 id="mTitle"></h3>
+    <label>Set <select id="mSet"></select></label>
+    <label>Track to play <select id="mTrack"></select></label>
+    <div class="row"><button id="mAdd">Add</button><button id="mCancel" class="ghost">Cancel</button></div>
+  </div>
+</div>
+
+<!-- tracks library / add tracks -->
+<div id="trkModal" class="modal hidden">
+  <div class="box sheet trks">
+    <div class="grab"></div>
+    <div class="row" style="justify-content:space-between"><div><h3>Tracks</h3><span id="trkFor" class="muted"></span></div><button id="trkClose" class="ghost sm">✕</button></div>
+    <div class="seg" id="trkSrc"><button data-src="collection" class="on">Collection</button><button data-src="want">Wantlist</button><button data-src="digital">Digital crate</button></div>
+    <input id="trkQ" placeholder="🔍  Search tracks, artists, records, BPM or key">
+    <div id="trkCount" class="mono muted" style="font-size:11.5px"></div>
+    <div id="trkList" class="trklist"></div>
+  </div>
+</div>
+
+<!-- browse the crate -->
+<div id="browseModal" class="modal hidden">
+  <div class="box sheet trks">
+    <div class="grab"></div>
+    <div class="row" style="justify-content:space-between"><div><h3>Browse the crate</h3><span class="muted">Tap to leave a record, artist or label out of the base.</span></div><button id="brClose">Done</button></div>
+    <div class="seg" id="brTabs"><button data-t="records" class="on">Records</button><button data-t="artists">Artists</button><button data-t="labels">Labels</button></div>
+    <input id="brQ" placeholder="🔍  Filter">
+    <div id="brList" class="trklist"></div>
+  </div>
+</div>
+
+<!-- BPM & KEY -->
+<div id="metaModal" class="modal hidden">
+  <div class="box sheet meta"><h5 style="margin:0">BPM &amp; KEY</h5><div id="mdBody"></div></div>
+</div>
+
+<!-- record sheet -->
+<div id="recModal" class="modal hidden">
+  <div class="box sheet rec">
+    <div class="grab"></div>
+    <div id="recBody"></div>
+  </div>
+</div>
+
+<!-- pressing picker -->
+<div id="pressModal" class="modal hidden">
+  <div class="box sheet">
+    <div class="grab"></div>
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div><h3 id="prTitle"></h3><div id="prArtist" class="muted"></div></div>
+      <button id="prClose" class="ghost sm">✕</button>
+    </div>
+    <p class="muted" style="margin:4px 0 0;font-size:13px">Your wantlist holds specific pressings. Tap ♡ on the one you want; tap a pressing to see and play its tracks.</p>
+    <div id="prList" class="prlist"><p class="muted">Loading pressings…</p></div>
+  </div>
+</div>
+
+<!-- player -->
+<div id="player" class="player hidden">
+  <div class="prow">
+    <img id="pThumb" alt="">
+    <div class="pinfo"><b id="pTitle"></b><span id="pSub"></span><span id="pTrack" class="mono"></span></div>
+    <div class="pctl"><button id="pPrev" class="ghost" title="Previous">⏮</button><button id="pPlay" class="pp" title="Play/pause">❚❚</button><button id="pNext" class="ghost" title="Next">⏭</button>
+      <button id="pPitchBtn" class="ghost" title="Pitch / tempo control">±</button></div>
+    <div id="pMedia" class="pmedia"><div id="ytHost"></div><audio id="pAudio"></audio></div>
+    <button id="pClose" class="ghost" title="Close">✕</button>
+  </div>
+  <div id="pitchPanel" class="pitch hidden">
+    <div class="pbpm"><b id="pBpm">--</b><span>BPM</span><small id="pBpmFrom"></small><button id="pDetect" class="ghost sm">Detect BPM</button></div>
+    <div class="pfader">
+      <div class="row"><button id="pDown" class="ghost sm" title="−0.1%">−</button><input type="range" id="pFader" min="-1000" max="1000" value="0"><button id="pUp" class="ghost sm" title="+0.1%">+</button><b id="pPct">+0.0%</b></div>
+      <div class="seg" id="pRange"><button data-r="6">±6</button><button data-r="10" class="on">±10</button><button data-r="16">±16</button><button data-r="50">WIDE</button></div>
+    </div>
+    <div class="pbtns">
+      <button id="pMT" class="ghost" title="On: tempo changes keep the key. Off: like vinyl, pitch and tempo move together">Master Tempo</button>
+      <button id="pReset" class="ghost">Reset</button>
+      <label class="check hidden" id="pAutoWrap" title="In a set, pitch each track to the set's master tempo"><input type="checkbox" id="pAuto"> Match master tempo</label>
+    </div>
+    <div id="pNote" class="hint pnote"></div>
+  </div>
+  <div class="pbar"><span id="pCur" class="mono">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0"><span id="pDur" class="mono">0:00</span></div>
+</div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

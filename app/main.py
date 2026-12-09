@@ -1,0 +1,1043 @@
+"""Record Hole web server. Run: uvicorn app.main:app --host 0.0.0.0 --port 8077"""
+import csv
+import io
+import json
+import os
+import random
+import re
+import threading
+import time
+import traceback
+import uuid
+
+import httpx
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import db, engine, sync
+from .discogs import Discogs, DiscogsError
+
+app = FastAPI(title="Record Hole")
+STATIC = os.path.join(os.path.dirname(__file__), "static")
+
+# ---------------------------------------------------------------- jobs
+JOBS = {}
+
+
+def run_job(fn):
+    jid = uuid.uuid4().hex[:10]
+    job = {"id": jid, "status": "running", "progress": 0.0, "message": "Starting", "result": None, "error": None}
+    JOBS[jid] = job
+
+    def progress(p, m):
+        job["progress"], job["message"] = round(p, 3), m
+
+    def target():
+        try:
+            job["result"] = fn(progress)
+            job["status"] = "done"
+        except (DiscogsError, ValueError) as e:
+            job["status"], job["error"] = "error", str(e)
+        except Exception as e:  # noqa
+            traceback.print_exc()
+            job["status"], job["error"] = "error", f"{type(e).__name__}: {e}"
+
+    threading.Thread(target=target, daemon=True).start()
+    return job
+
+
+@app.get("/api/jobs/{jid}")
+def get_job(jid: str):
+    if jid not in JOBS:
+        raise HTTPException(404, "No such job")
+    return JOBS[jid]
+
+
+# ---------------------------------------------------------------- helpers
+def user_or_404(uid):
+    u = db.q1("SELECT * FROM users WHERE id=?", (uid,))
+    if not u:
+        raise HTTPException(404, "No such user")
+    return u
+
+
+def public_user(u):
+    counts = db.q1("SELECT SUM(kind='collection') c, SUM(kind='want') w FROM items WHERE user_id=?", (u["id"],))
+    return {"id": u["id"], "name": u["name"], "username": u["username"], "last_sync": u["last_sync"],
+            "collection": counts["c"] or 0, "wants": counts["w"] or 0}
+
+
+def owned_ids(uid):
+    return {r["release_id"] for r in db.q("SELECT release_id FROM items WHERE user_id=?", (uid,))}
+
+
+META_FIELDS = ("bpm", "mkey", "bpm_src", "key_src", "bpm_ok", "key_ok", "src_title", "src_url", "alt_bpm", "key_name")
+
+
+def meta_public(m):
+    if not m:
+        return {"bpm": None, "key": None}
+    return {"bpm": m["bpm"], "key": m["mkey"], "bpm_src": m["bpm_src"], "key_src": m["key_src"],
+            "bpm_ok": bool(m["bpm_ok"]), "key_ok": bool(m["key_ok"]), "src_title": m["src_title"],
+            "src_url": m["src_url"], "alt_bpm": m["alt_bpm"], "key_name": m["key_name"]}
+
+
+def attach_meta(summ):
+    """Add shared BPM/key (entered or analyzed, by anyone on this server) to each track."""
+    if summ.get("tracklist"):
+        meta = {m["position"]: m for m in db.q("SELECT * FROM track_meta WHERE release_id=?", (summ["id"],))}
+        for t in summ["tracklist"]:
+            t.update(meta_public(meta.get(t["position"])))
+    return summ
+
+
+def set_meta(rid, pos, uid, **vals):
+    """One write path for BPM/key: logs before/after (for undo) and copies into every set using the track."""
+    if not pos:
+        return None
+    cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+    before = {k: cur[k] for k in META_FIELDS} if cur else {k: None for k in META_FIELDS}
+    after = {**before, **{k: v for k, v in vals.items() if k in META_FIELDS}}
+    if after == before:
+        return meta_public(cur)
+    db.x("INSERT INTO track_meta(release_id, position) VALUES (?,?) ON CONFLICT(release_id, position) DO NOTHING", (rid, pos))
+    db.x(f"UPDATE track_meta SET {', '.join(f'{k}=?' for k in META_FIELDS)}, updated_by=?, updated_at=? "
+         "WHERE release_id=? AND position=?", (*[after[k] for k in META_FIELDS], uid, time.time(), rid, pos))
+    db.x("INSERT INTO meta_log(release_id, position, before, after, user_id, created_at) VALUES (?,?,?,?,?,?)",
+         (rid, pos, json.dumps(before), json.dumps(after), uid, time.time()))
+    db.x("UPDATE set_items SET bpm=?, mkey=? WHERE release_id=? AND track_position=?", (after["bpm"], after["mkey"], rid, pos))
+    return meta_public(db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos)))
+
+
+def save_meta(rid, pos, bpm=None, key=None, uid=None):
+    """Typed into a set row: counts as confirmed by a person."""
+    vals = {}
+    if bpm is not None:
+        vals.update(bpm=bpm or None, bpm_src="manual" if bpm else None, bpm_ok=1 if bpm else 0, alt_bpm=None)
+    if key is not None:
+        vals.update(mkey=key or None, key_src="manual" if key else None, key_ok=1 if key else 0, key_name=None)
+    set_meta(rid, pos, uid, **vals)
+
+
+def card(rid):
+    """Best summary we have for a release id, from cache only."""
+    rel = db.cache_get(f"release:{rid}")
+    if rel:
+        return attach_meta(engine.summarize(rel))
+    return db.cache_get(f"basic:{rid}") or {"id": rid, "title": f"Release {rid}"}
+
+
+# ---------------------------------------------------------------- users
+class NewUser(BaseModel):
+    name: str
+    token: str
+
+
+@app.get("/api/users")
+def list_users():
+    return [public_user(u) for u in db.q("SELECT * FROM users ORDER BY name")]
+
+
+@app.post("/api/users")
+def add_user(body: NewUser):
+    try:
+        ident = Discogs(body.token.strip()).identity()
+    except DiscogsError as e:
+        raise HTTPException(400, str(e))
+    uid = db.x("INSERT INTO users(name, username, token, created_at) VALUES (?,?,?,?)",
+               (body.name.strip() or ident["username"], ident["username"], body.token.strip(), time.time()))
+    return public_user(user_or_404(uid))
+
+
+class UserPatch(BaseModel):
+    name: str | None = None
+    token: str | None = None
+
+
+@app.patch("/api/users/{uid}")
+def patch_user(uid: int, body: UserPatch):
+    u = user_or_404(uid)
+    if body.name is not None and body.name.strip():
+        db.x("UPDATE users SET name=? WHERE id=?", (body.name.strip(), uid))
+    if body.token:
+        try:
+            ident = Discogs(body.token.strip()).identity()
+        except DiscogsError as e:
+            raise HTTPException(400, str(e))
+        if ident["username"].lower() != u["username"].lower():
+            raise HTTPException(400, f"That token belongs to {ident['username']}, not {u['username']}. Add them as a new person instead.")
+        db.x("UPDATE users SET token=? WHERE id=?", (body.token.strip(), uid))
+    return public_user(user_or_404(uid))
+
+
+@app.get("/api/users/{uid}/dismissed")
+def dismissed_count(uid: int):
+    return {"count": db.q1("SELECT COUNT(*) n FROM dismissed WHERE user_id=?", (uid,))["n"]}
+
+
+@app.delete("/api/users/{uid}/dismissed")
+def clear_dismissed(uid: int):
+    db.x("DELETE FROM dismissed WHERE user_id=?", (uid,))
+    return {"ok": True}
+
+
+@app.delete("/api/users/{uid}")
+def delete_user(uid: int):
+    for t in ("items", "folders", "found", "dismissed", "digs", "digital", "shown"):
+        db.x(f"DELETE FROM {t} WHERE user_id=?", (uid,))
+    for s in db.q("SELECT id FROM sets WHERE user_id=?", (uid,)):
+        db.x("DELETE FROM set_items WHERE set_id=?", (s["id"],))
+    db.x("DELETE FROM sets WHERE user_id=?", (uid,))
+    db.x("DELETE FROM users WHERE id=?", (uid,))
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/sync")
+def start_sync(uid: int):
+    u = user_or_404(uid)
+    return run_job(lambda p: sync.sync_user(u, p))
+
+
+@app.get("/api/users/{uid}/folders")
+def folders(uid: int):
+    return db.q("SELECT folder_id, name, count FROM folders WHERE user_id=? AND folder_id != 0 ORDER BY name", (uid,))
+
+
+@app.get("/api/users/{uid}/library")
+def library(uid: int, kind: str = "collection"):
+    rows = db.q("SELECT release_id, folder_id, added FROM items WHERE user_id=? AND kind=? ORDER BY added DESC",
+                (uid, kind))
+    return [{**card(r["release_id"]), "folder_id": r["folder_id"], "added": r["added"]} for r in rows]
+
+
+# ---------------------------------------------------------------- dig
+def rel_for(rid):
+    """Full release if cached, else the collection's basic info shaped like a release."""
+    rel = db.cache_get(f"release:{rid}")
+    if rel:
+        return rel
+    bi = db.cache_get(f"bi:{rid}")
+    return engine.basic_to_rel(bi, rid) if bi else None
+
+
+def base_ids(uid, crate, base):
+    """crate: me | u:<user id on this server> | d:<any discogs username>."""
+    if crate.startswith("d:"):
+        c = db.cache_get(f"crate:{crate[2:].lower()}")
+        if not c:
+            raise HTTPException(400, f"Load {crate[2:]}'s crate first.")
+        return c["ids"]
+    owner = int(crate[2:]) if crate.startswith("u:") else uid
+    if base == "collection":
+        return [r["release_id"] for r in db.q("SELECT release_id FROM items WHERE user_id=? AND kind='collection'", (owner,))]
+    if base == "want":
+        return [r["release_id"] for r in db.q("SELECT release_id FROM items WHERE user_id=? AND kind='want'", (owner,))]
+    if base == "both":
+        return list(owned_ids(owner))
+    if base == "found":
+        return [r["release_id"] for r in db.q("SELECT release_id FROM found WHERE user_id=?", (owner,))]
+    kind, _, val = base.partition(":")
+    if kind in ("artist", "label"):
+        u = user_or_404(uid)
+        d = Discogs(u["token"])
+        data = (d.artist_releases(int(val)) if kind == "artist" else d.label_releases(int(val))) or {}
+        ids = []
+        for it in data.get("releases", []):
+            if it.get("role", "Main") in ("Main", None) or kind == "label":
+                rid = it.get("main_release") if it.get("type") == "master" else it.get("id")
+                if rid and rid not in ids:
+                    ids.append(rid)
+        return ids[:25]
+    if kind == "folder":
+        return [r["release_id"] for r in db.q(
+            "SELECT release_id FROM items WHERE user_id=? AND kind='collection' AND folder_id=?", (owner, int(val)))]
+    if kind == "release":
+        return [int(val)]
+    raise HTTPException(400, f"Unknown base {base}")
+
+
+@app.get("/api/users/{uid}/base")
+def base_info(uid: int, crate: str = "me", base: str = "collection"):
+    rels = [r for r in (rel_for(i) for i in base_ids(uid, crate, base)) if r]
+    out = engine.base_stats(rels)
+    # Compact per-record data so the sidebar can count live as you filter ("37 of 517").
+    owner = int(crate[2:]) if crate.startswith("u:") else uid
+    meta = {} if crate.startswith("d:") else {r["release_id"]: r for r in db.q(
+        "SELECT release_id, folder_id, added FROM items WHERE user_id=? AND kind='collection'", (owner,))}
+    out["records"] = [{
+        "id": r["id"], "title": r.get("title"), "year": r.get("year"),
+        "styles": (r.get("styles") or []) + (r.get("genres") or []),
+        "formats": sorted(engine.rel_formats(r)),
+        "artists": [{"id": a.get("id"), "name": engine._clean(a.get("name"))} for a in r.get("artists") or []],
+        "labels": [{"id": l.get("id"), "name": engine._clean(l.get("name"))} for l in r.get("labels") or []],
+        "folder": (meta.get(r["id"]) or {}).get("folder_id"), "added": ((meta.get(r["id"]) or {}).get("added") or "")[:10],
+        "thumb": (r.get("images") or [{}])[0].get("uri150") if r.get("images") else r.get("thumb"),
+    } for r in rels]
+    counts = db.q1("SELECT SUM(kind='collection') c, SUM(kind='want') w FROM items WHERE user_id=?", (uid,))
+    u = user_or_404(uid)
+    out.update(owned=counts["c"] or 0, wanted=counts["w"] or 0, last_sync=u["last_sync"],
+               value=db.cache_get(f"value:{uid}") if crate == "me" else None)
+    return out
+
+
+class LoadCrate(BaseModel):
+    username: str
+
+
+@app.post("/api/users/{uid}/crates")
+def load_crate(uid: int, body: LoadCrate):
+    u = user_or_404(uid)
+    return run_job(lambda p: sync.load_crate(u, body.username.strip(), p))
+
+
+class DigReq(BaseModel):
+    crate: str = "me"
+    base: str = "collection"     # collection | want | both | found | folder:<id> | release:<id>
+    seed: str | None = None      # v1 compatibility
+    keep: list[str] = []
+    drop: list[str] = []
+    text: str = ""
+    year_from: int | None = None
+    year_to: int | None = None
+    format: str | None = None
+    folder_only: int | None = None
+    folder_exclude: int | None = None
+    added_since: str | None = None          # YYYY-MM-DD
+    leave_out_records: list[int] = []
+    leave_out_artists: list[int] = []
+    leave_out_labels: list[int] = []
+    skip_owned: bool = True
+    skip_seen: bool = False
+    new_only: bool = False
+    vinyl_only: bool = False
+    adventure: float = 0.4
+    depth: int = 2
+
+
+def narrow(uid, body, rels):
+    """Folder / added-date / leave-out filters on top of engine.filter_base."""
+    rels = engine.filter_base(rels, body.keep, body.drop, body.text, body.year_from, body.year_to, body.format)
+    if body.crate == "me" and (body.folder_only or body.folder_exclude or body.added_since):
+        meta = {r["release_id"]: r for r in db.q(
+            "SELECT release_id, folder_id, added FROM items WHERE user_id=? AND kind='collection'", (uid,))}
+        def ok(r):
+            m = meta.get(r["id"]) or {}
+            if body.folder_only and m.get("folder_id") != body.folder_only:
+                return False
+            if body.folder_exclude and m.get("folder_id") == body.folder_exclude:
+                return False
+            if body.added_since and (m.get("added") or "")[:10] < body.added_since:
+                return False
+            return True
+        rels = [r for r in rels if ok(r)]
+    lo_r, lo_a, lo_l = set(body.leave_out_records), set(body.leave_out_artists), set(body.leave_out_labels)
+    return [r for r in rels if r["id"] not in lo_r
+            and not any(a.get("id") in lo_a for a in r.get("artists") or [])
+            and not any(l.get("id") in lo_l for l in r.get("labels") or [])]
+
+
+@app.delete("/api/users/{uid}/shown")
+def reset_shown(uid: int):
+    db.x("DELETE FROM shown WHERE user_id=?", (uid,))
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/dig")
+def start_dig(uid: int, body: DigReq):
+    u = user_or_404(uid)
+    if body.seed:   # v1 style: "friend:<id>" or a base name
+        if body.seed.startswith("friend:"):
+            body.crate, body.base = "u:" + body.seed.split(":")[1], "collection"
+        else:
+            body.base = body.seed
+    ids = base_ids(uid, body.crate, body.base)
+    if not ids:
+        raise HTTPException(400, "Nothing to dig from yet: sync your Discogs first (or pick another base).")
+
+    def work(progress):
+        client = Discogs(u["token"])
+        rels = []
+        for i, rid in enumerate(ids):
+            rel = client.release(rid, fetch=len(ids) <= 40) or rel_for(rid)
+            if i % 5 == 0 and len(ids) <= 40:
+                progress(0.02, f"Reading the base records {i + 1}/{len(ids)}")
+            if rel:
+                rels.append(rel)
+            if i % 20 == 0:
+                progress(0.02, "Reading the base records")
+        rels = narrow(uid, body, rels)
+        if not rels:
+            raise ValueError("Those filters leave no records to dig from.")
+        exclude = {r["release_id"] for r in db.q("SELECT release_id FROM dismissed WHERE user_id=?", (uid,))}
+        if body.skip_owned:
+            exclude |= owned_ids(uid) | {r["release_id"] for r in db.q("SELECT release_id FROM found WHERE user_id=?", (uid,))}
+        if body.skip_seen:
+            exclude |= {r["release_id"] for r in db.q("SELECT release_id FROM shown WHERE user_id=?", (uid,))}
+        if body.crate != "me" or body.base.startswith(("artist:", "label:")):
+            exclude |= set(ids)
+        keys, own_artists, own_labels = set(), set(), set()
+        for rid in owned_ids(uid):
+            c = card(rid)
+            if body.skip_owned:
+                keys.add(engine.dedupe_key(c.get("artist"), c.get("title")))
+            for a in (c.get("artist") or "").split(", "):
+                own_artists.add(engine._norm(a))
+            if c.get("label"):
+                own_labels.add(engine._norm(c["label"]))
+        out = engine.dig(client, rels, exclude, body.adventure, body.depth, progress,
+                         rng=random.Random(), exclude_keys=frozenset(keys), own_artists=frozenset(own_artists),
+                         own_labels=frozenset(own_labels), new_only=body.new_only, vinyl_only=body.vinyl_only)
+        out["base_count"] = len(rels)
+        db.xmany("INSERT OR IGNORE INTO shown VALUES (?,?)", [(uid, r["id"]) for r in out["results"]])
+        out["dig_id"] = db.x("INSERT INTO digs(user_id, params, results, created_at) VALUES (?,?,?,?)",
+                             (uid, body.model_dump_json(), json.dumps(out), time.time()))
+        return out
+
+    return run_job(work)
+
+
+class Enrich(BaseModel):
+    ids: list[int]
+    dig_id: int | None = None
+
+
+@app.post("/api/users/{uid}/enrich")
+def enrich(uid: int, body: Enrich):
+    """'Load ratings & prices': fetch full details for lean results."""
+    u = user_or_404(uid)
+
+    def work(progress):
+        d = Discogs(u["token"])
+        out = {}
+        for i, rid in enumerate(body.ids):
+            progress(i / max(len(body.ids), 1), f"Loading details {i + 1}/{len(body.ids)}")
+            rel = d.release(rid)
+            if rel:
+                out[rid] = engine.summarize(rel)
+        if body.dig_id:   # save back so past digs keep the details
+            row = db.q1("SELECT results FROM digs WHERE id=?", (body.dig_id,))
+            if row:
+                saved = json.loads(row["results"])
+                for r in saved.get("results", []):
+                    if r["id"] in out:
+                        r.update({k: v for k, v in out[r["id"]].items() if v not in (None, [], "")}, lean=False)
+                db.x("UPDATE digs SET results=? WHERE id=?", (json.dumps(saved), body.dig_id))
+        progress(1.0, f"Loaded {len(out)} records")
+        return out
+
+    return run_job(work)
+
+
+@app.get("/api/users/{uid}/digs")
+def recent_digs(uid: int):
+    rows = db.q("SELECT id, params, created_at, results FROM digs WHERE user_id=? ORDER BY id DESC LIMIT 15", (uid,))
+    return [{"id": r["id"], "params": json.loads(r["params"]), "created_at": r["created_at"],
+             "count": len(json.loads(r["results"]).get("results", []))} for r in rows]
+
+
+@app.get("/api/digs/{did}")
+def get_dig(did: int):
+    r = db.q1("SELECT * FROM digs WHERE id=?", (did,))
+    if not r:
+        raise HTTPException(404)
+    out = json.loads(r["results"])
+    out["params"] = json.loads(r["params"])
+    return out
+
+
+# ---------------------------------------------------------------- want / found / dismiss
+@app.post("/api/users/{uid}/want/{rid}")
+def add_want(uid: int, rid: int):
+    u = user_or_404(uid)
+    d = Discogs(u["token"])
+    d.add_want(u["username"], rid)
+    d.release(rid)   # cache it so Found shows the right pressing
+    db.x("INSERT OR REPLACE INTO items VALUES (?,?,?,?,?)", (uid, rid, "want", None, time.strftime("%Y-%m-%dT%H:%M:%S")))
+    db.x("INSERT OR IGNORE INTO found(user_id, release_id, status, created_at, summary) VALUES (?,?,?,?,?)",
+         (uid, rid, "wanted", time.time(), json.dumps(card(rid))))
+    return {"ok": True}
+
+
+@app.delete("/api/users/{uid}/want/{rid}")
+def remove_want(uid: int, rid: int):
+    u = user_or_404(uid)
+    Discogs(u["token"]).remove_want(u["username"], rid)
+    db.x("DELETE FROM items WHERE user_id=? AND release_id=? AND kind='want'", (uid, rid))
+    db.x("DELETE FROM found WHERE user_id=? AND release_id=? AND status='wanted'", (uid, rid))
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/dismiss/{rid}")
+def dismiss(uid: int, rid: int):
+    db.x("INSERT OR IGNORE INTO dismissed VALUES (?,?)", (uid, rid))
+    return {"ok": True}
+
+
+class FoundStatus(BaseModel):
+    status: str   # wanted | bought
+
+
+@app.post("/api/users/{uid}/found/{rid}")
+def set_found(uid: int, rid: int, body: FoundStatus):
+    db.x("INSERT INTO found(user_id, release_id, status, created_at, summary) VALUES (?,?,?,?,?) "
+         "ON CONFLICT(user_id, release_id) DO UPDATE SET status=excluded.status",
+         (uid, rid, body.status, time.time(), json.dumps(card(rid))))
+    return {"ok": True}
+
+
+@app.get("/api/users/{uid}/found")
+def get_found(uid: int):
+    rows = db.q("SELECT * FROM found WHERE user_id=? ORDER BY created_at DESC", (uid,))
+    return [{**json.loads(r["summary"] or "{}"), "id": r["release_id"], "status": r["status"],
+             "found_at": r["created_at"]} for r in rows]
+
+
+# ---------------------------------------------------------------- search
+def _split_title(t):
+    a, sep, b = (t or "").partition(" - ")
+    return (engine._clean(a), b) if sep else ("", t)
+
+
+@app.get("/api/users/{uid}/search")
+def search(uid: int, q: str, type: str = "release", page: int = 1):
+    """Discogs database search. type: release | artist | label."""
+    u = user_or_404(uid)
+    q = q.strip()
+    if not q:
+        return {"results": [], "pages": 0}
+    data = Discogs(u["token"]).search(q, type, page)
+    mine = {r["release_id"]: r["kind"] for r in db.q("SELECT release_id, kind FROM items WHERE user_id=?", (uid,))}
+    out, seen_masters = [], set()
+    for r in data.get("results", []):
+        if type in ("artist", "label"):
+            out.append({"kind": type, "id": r.get("id"), "name": engine._clean(r.get("title")),
+                        "thumb": r.get("thumb") or r.get("cover_image")})
+            continue
+        if r.get("master_id") and r["master_id"] in seen_masters:
+            continue     # one card per record; the pressing picker shows the rest
+        if r.get("master_id"):
+            seen_masters.add(r["master_id"])
+        artist, title = _split_title(r.get("title"))
+        comm = r.get("community") or {}
+        out.append({"kind": "release", "id": r.get("id"), "title": title, "artist": artist, "year": r.get("year"),
+                    "label": engine._clean((r.get("label") or [""])[0]), "catno": r.get("catno"),
+                    "format": ", ".join((r.get("format") or [])[:3]), "styles": r.get("style") or [],
+                    "country": r.get("country"), "thumb": r.get("thumb"), "cover": r.get("cover_image"),
+                    "have": comm.get("have"), "want": comm.get("want"), "master_id": r.get("master_id"),
+                    "uri": f"https://www.discogs.com/release/{r.get('id')}", "mine": mine.get(r.get("id")),
+                    "tracklist": None, "lean": True})
+    pg = data.get("pagination", {})
+    return {"results": out, "page": pg.get("page", page), "pages": pg.get("pages", 1), "total": pg.get("items", len(out))}
+
+
+@app.get("/api/users/{uid}/resolve")
+def resolve(uid: int, kind: str, name: str):
+    """Find a Discogs artist/label id from a name (for names we only know as text)."""
+    if kind not in ("artist", "label"):
+        raise HTTPException(400)
+    u = user_or_404(uid)
+    res = Discogs(u["token"]).search(name, kind, 1, 10).get("results", [])
+    if not res:
+        raise HTTPException(404, f"No {kind} called {name} on Discogs")
+    n = engine._norm(name)
+    best = next((r for r in res if engine._norm(r.get("title")) == n), res[0])
+    return {"id": best.get("id"), "name": engine._clean(best.get("title"))}
+
+
+@app.get("/api/users/{uid}/{kind}/{eid}/discography")
+def discography(uid: int, kind: str, eid: int, page: int = 1):
+    if kind not in ("artist", "label"):
+        raise HTTPException(404)
+    u = user_or_404(uid)
+    d = Discogs(u["token"])
+    info = d.entity(kind, eid) or {}
+    data = (d.artist_releases(eid, page) if kind == "artist" else d.label_releases(eid, page)) or {}
+    mine = {r["release_id"]: r["kind"] for r in db.q("SELECT release_id, kind FROM items WHERE user_id=?", (uid,))}
+    items, seen = [], set()
+    for it in data.get("releases", []):
+        if it.get("role") == "UnofficialRelease":
+            continue
+        rid = it.get("main_release") if it.get("type") == "master" else it.get("id")
+        if not rid or rid in seen:
+            continue
+        seen.add(rid)
+        items.append({"kind": "release", "id": rid, "title": it.get("title"), "artist": engine._clean(it.get("artist")),
+                      "year": it.get("year") or None, "label": engine._clean(it.get("label")) or (info.get("name") if kind == "label" else ""),
+                      "catno": it.get("catno"), "format": it.get("format"), "role": it.get("role"),
+                      "thumb": it.get("thumb"), "uri": f"https://www.discogs.com/release/{rid}", "mine": mine.get(rid),
+                      "tracklist": None, "lean": True})
+    imgs = info.get("images") or []
+    return {"kind": kind, "id": eid, "name": engine._clean(info.get("name")) or f"{kind} {eid}",
+            "profile": (info.get("profile") or "")[:600], "image": imgs[0].get("uri150") if imgs else None,
+            "items": items, "page": data.get("pagination", {}).get("page", page),
+            "pages": data.get("pagination", {}).get("pages", 1)}
+
+
+@app.get("/api/users/{uid}/search/local")
+def search_local(uid: int, q: str):
+    """Your own stuff: collection, wantlist, found, digital crate, sets, tracks."""
+    q = q.lower().strip()
+    if not q:
+        return {}
+    hit = lambda r: q in " ".join(str(r.get(k) or "") for k in ("artist", "title", "label", "catno", "track_title")).lower()
+    return {
+        "collection": [r for r in library(uid, "collection") if hit(r)][:60],
+        "want": [r for r in library(uid, "want") if hit(r)][:60],
+        "found": [r for r in get_found(uid) if hit(r)][:60],
+        "digital": [r for r in digital_list(uid) if hit(r)][:60],
+        "sets": [s for s in list_sets(uid) if q in (s["name"] or "").lower()],
+        "tracks": tracks(uid, "collection", q, 60)["tracks"],
+    }
+
+
+# ---------------------------------------------------------------- BPM & key (shared, sourced, undoable)
+def track_info(rid, pos):
+    c = card(rid)
+    t = next((t for t in c.get("tracklist") or [] if t["position"] == pos), None)
+    return c, t
+
+
+@app.get("/api/meta/{rid}")
+def get_meta(rid: int, pos: str):
+    m = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+    names = {u["id"]: u["name"] for u in db.q("SELECT id, name FROM users")}
+    hist = db.q("SELECT * FROM meta_log WHERE release_id=? AND position=? ORDER BY id DESC LIMIT 20", (rid, pos))
+    c, t = track_info(rid, pos)
+    return {**meta_public(m), "updated_by": names.get(m["updated_by"]) if m else None,
+            "updated_at": m["updated_at"] if m else None,
+            "track": {"position": pos, "title": (t or {}).get("title"), "artist": (t or {}).get("artist") or c.get("artist"),
+                      "record": c.get("title"), "video": (t or {}).get("video")},
+            "history": [{"id": h["id"], "who": names.get(h["user_id"], "analysis"), "at": h["created_at"],
+                         "undone": bool(h["undone"]), "before": json.loads(h["before"]), "after": json.loads(h["after"])}
+                        for h in hist]}
+
+
+class MetaEdit(BaseModel):
+    bpm: str | None = None        # "" clears
+    key: str | None = None        # Camelot, "" clears
+    confirm: bool = False         # confirm the analyzed values as they are
+
+
+@app.post("/api/users/{uid}/meta/{rid}")
+def edit_meta(uid: int, rid: int, pos: str, body: MetaEdit):
+    user_or_404(uid)
+    cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+    vals = {}
+    if body.bpm is not None and body.bpm != (cur["bpm"] if cur else None):
+        b = body.bpm.strip()
+        vals.update(bpm=b or None, bpm_src="manual" if b else None, bpm_ok=1 if b else 0, alt_bpm=None)
+    if body.key is not None and body.key != (cur["mkey"] if cur else None):
+        k = body.key.strip().upper()
+        vals.update(mkey=k or None, key_src="manual" if k else None, key_ok=1 if k else 0, key_name=None)
+    if body.confirm:
+        if (vals.get("bpm") if "bpm" in vals else cur and cur["bpm"]):
+            vals["bpm_ok"] = 1
+        if (vals.get("mkey") if "mkey" in vals else cur and cur["mkey"]):
+            vals["key_ok"] = 1
+    return set_meta(rid, pos, uid, **vals) or meta_public(cur)
+
+
+@app.post("/api/meta/undo/{log_id}")
+def undo_meta(log_id: int):
+    h = db.q1("SELECT * FROM meta_log WHERE id=?", (log_id,))
+    if not h or h["undone"]:
+        raise HTTPException(404, "Nothing to undo")
+    out = set_meta(h["release_id"], h["position"], h["user_id"], **json.loads(h["before"]))
+    db.x("UPDATE meta_log SET undone=1 WHERE id=?", (log_id,))
+    return out
+
+
+class AnalyzeReq(BaseModel):
+    allow_youtube: bool = True
+    overwrite: bool = False      # replace values a person confirmed
+
+
+def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: None):
+    from . import analyze
+    c, t = track_info(rid, pos)
+    if not t:
+        raise ValueError("No tracklist for this record yet. Open it once so its details load.")
+    artist = t.get("artist") or c.get("artist") or ""
+    res = analyze.analyze_track(artist, t["title"], t.get("video"), allow_youtube, progress)
+    cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+    vals = {"src_title": res["source_title"], "src_url": res["source_url"]}
+    if overwrite or not (cur and cur["bpm_ok"]):
+        vals.update(bpm=f'{res["bpm"]:g}', bpm_src=res["source"], bpm_ok=0,
+                    alt_bpm=f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None)
+    if res.get("key") and (overwrite or not (cur and cur["key_ok"])):
+        vals.update(mkey=res["key"], key_src=res["source"], key_ok=0, key_name=res["key_name"])
+    meta = set_meta(rid, pos, None, **vals)
+    return {"analysis": res, "meta": meta}
+
+
+@app.post("/api/users/{uid}/meta/{rid}/analyze")
+def analyze_meta(uid: int, rid: int, pos: str, body: AnalyzeReq):
+    user_or_404(uid)
+    return run_job(lambda p: _analyze_one(uid, rid, pos, body.allow_youtube, body.overwrite,
+                                          lambda m: p(0.5, m)))
+
+
+@app.post("/api/sets/{sid}/analyze")
+def analyze_set(sid: int, body: AnalyzeReq):
+    s = get_set(sid)
+
+    def work(progress):
+        todo = [i for i in s["items"] if i["track_position"] and not (i.get("meta") and i["meta"].get("bpm_ok") and i["meta"].get("key_ok"))]
+        done, failed = 0, []
+        for n, it in enumerate(todo):
+            label = f'{it["artist"]} – {it["track_title"] or it["title"]}'
+            progress(n / max(len(todo), 1), f"{n + 1}/{len(todo)} · {label}")
+            try:
+                _analyze_one(s["user_id"], it["id"], it["track_position"], body.allow_youtube, False)
+                done += 1
+            except Exception as e:  # keep going: one bad track shouldn't stop the set
+                failed.append({"id": it["id"], "label": label, "error": str(e)[:160]})
+        skipped = sum(1 for i in s["items"] if not i["track_position"])
+        progress(1.0, f"Analyzed {done} of {len(todo)} tracks")
+        return {"analyzed": done, "failed": failed, "skipped_no_track": skipped}
+
+    return run_job(work)
+
+
+# ---------------------------------------------------------------- pressings
+def _year(v):
+    m = str(v or "")[:4]
+    return int(m) if m.isdigit() and m != "0000" else None
+
+
+@app.get("/api/users/{uid}/release/{rid}/pressings")
+def pressings(uid: int, rid: int):
+    """Every pressing of this record (Discogs 'master' versions), earliest vinyl suggested."""
+    u = user_or_404(uid)
+    d = Discogs(u["token"])
+    rel = d.release(rid)
+    if not rel:
+        raise HTTPException(404)
+    mine = {r["release_id"]: r["kind"] for r in db.q("SELECT release_id, kind FROM items WHERE user_id=?", (uid,))}
+    if rel.get("master_id"):
+        vs = d.master_versions(rel["master_id"])
+        rows = []
+        for v in vs:
+            comm = (v.get("stats") or {}).get("community") or {}
+            rows.append({"id": v.get("id"), "year": _year(v.get("released")), "country": v.get("country"),
+                         "label": engine._clean(v.get("label")), "catno": v.get("catno"),
+                         "format": v.get("format"), "major": v.get("major_formats") or [],
+                         "have": comm.get("in_collection"), "want": comm.get("in_wantlist"),
+                         "thumb": v.get("thumb")})
+    else:
+        s1 = engine.summarize(rel)
+        rows = [{"id": rid, "year": rel.get("year"), "country": rel.get("country"), "label": s1["label"],
+                 "catno": s1["catno"], "format": s1["format"], "major": [f.get("name") for f in rel.get("formats") or []],
+                 "have": s1["have"], "want": s1["want"], "thumb": s1["thumb"]}]
+    vinyl = [r for r in rows if any("Vinyl" in (m or "") for m in r["major"]) or "Vinyl" in (r["format"] or "")]
+    pool = vinyl or rows
+    sug = min(pool, key=lambda r: (r["year"] or 9999, -(r["have"] or 0)), default=None)
+    for r in rows:
+        r["wanted"] = mine.get(r["id"]) == "want"
+        r["owned"] = mine.get(r["id"]) == "collection"
+        r["this"] = r["id"] == rid
+        r["suggested"] = sug is not None and r["id"] == sug["id"]
+    rows.sort(key=lambda r: (not r["suggested"], not r["this"], -(r["have"] or 0)))
+    return {"title": rel.get("title"), "artist": engine.summarize(rel)["artist"],
+            "suggest_reason": "earliest vinyl" if vinyl else "earliest pressing", "pressings": rows}
+
+
+# ---------------------------------------------------------------- digital crate (local only, never touches Discogs)
+class DigitalItem(BaseModel):
+    release_id: int
+    track_position: str = ""     # empty = whole record
+    track_title: str = ""
+    track_artist: str = ""
+
+
+@app.get("/api/users/{uid}/digital")
+def digital_list(uid: int):
+    rows = db.q("SELECT * FROM digital WHERE user_id=? ORDER BY created_at DESC", (uid,))
+    return [{**json.loads(r["summary"] or "{}"), "id": r["release_id"], "item_id": r["id"],
+             "track_position": r["track_position"], "track_title": r["track_title"],
+             "track_artist": r["track_artist"], "status": r["status"], "saved_at": r["created_at"]} for r in rows]
+
+
+@app.post("/api/users/{uid}/digital")
+def digital_add(uid: int, body: DigitalItem):
+    summ = card(body.release_id)
+    summ.pop("tracklist", None)
+    db.x("INSERT OR IGNORE INTO digital(user_id, release_id, track_position, track_title, track_artist, status, "
+         "created_at, summary) VALUES (?,?,?,?,?,?,?,?)",
+         (uid, body.release_id, body.track_position, body.track_title, body.track_artist, "want", time.time(),
+          json.dumps(summ)))
+    return {"ok": True, "keys": digital_keys(uid)}
+
+
+@app.delete("/api/users/{uid}/digital/{item_id}")
+def digital_remove(uid: int, item_id: int):
+    db.x("DELETE FROM digital WHERE user_id=? AND id=?", (uid, item_id))
+    return {"ok": True, "keys": digital_keys(uid)}
+
+
+class DigitalStatus(BaseModel):
+    status: str   # want | bought
+
+
+@app.post("/api/users/{uid}/digital/{item_id}/status")
+def digital_status(uid: int, item_id: int, body: DigitalStatus):
+    db.x("UPDATE digital SET status=? WHERE user_id=? AND id=?", (body.status, uid, item_id))
+    return {"ok": True}
+
+
+@app.get("/api/users/{uid}/digital/keys")
+def digital_keys(uid: int):
+    """'<release_id>:<track_position>' for everything saved, so the UI can show filled icons."""
+    return {f'{r["release_id"]}:{r["track_position"]}': r["id"]
+            for r in db.q("SELECT id, release_id, track_position FROM digital WHERE user_id=?", (uid,))}
+
+
+# ---------------------------------------------------------------- release + previews
+@app.get("/api/users/{uid}/release/{rid}")
+def release(uid: int, rid: int):
+    u = user_or_404(uid)
+    rel = Discogs(u["token"]).release(rid)
+    if not rel:
+        raise HTTPException(404)
+    return attach_meta(engine.summarize(rel))
+
+
+@app.get("/api/yt")
+def yt_lookup(artist: str, title: str, duration: str = ""):
+    """Full track on YouTube for a track Discogs has no video for. Embedded, never downloaded."""
+    from . import youtube
+    try:
+        hit = youtube.best_match(artist, title, duration or None)
+    except Exception as e:
+        raise HTTPException(502, f"YouTube search failed: {str(e)[:120]}")
+    if not hit:
+        raise HTTPException(404, "No good match on YouTube")
+    return hit
+
+
+@app.get("/api/stream/{video_id}")
+def stream(video_id: str, request: Request):
+    """Deck mode: stream a YouTube track's audio through this server so the browser can pitch it."""
+    from fastapi.responses import StreamingResponse
+    from . import youtube
+    if not re.fullmatch(r"[\w-]{11}", video_id):
+        raise HTTPException(400, "Bad video id")
+    try:
+        status, headers, body = youtube.proxy(video_id, request.headers.get("range"))
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't stream that track: {str(e)[:120]}")
+    return StreamingResponse(body, status_code=status, headers=headers, media_type=headers["Content-Type"])
+
+
+@app.get("/api/preview")
+def preview(artist: str, title: str):
+    """Fallback 30s preview from Apple's public search API when a release has no videos."""
+    term = f"{artist} {title}".strip()
+    try:
+        r = httpx.get("https://itunes.apple.com/search",
+                      params={"term": term, "media": "music", "entity": "song", "limit": 5}, timeout=10)
+        hits = [h for h in r.json().get("results", []) if h.get("previewUrl")]
+    except Exception:
+        hits = []
+    return [{"url": h["previewUrl"], "title": f"{h.get('artistName')} – {h.get('trackName')}"} for h in hits]
+
+
+# ---------------------------------------------------------------- sets
+class NewSet(BaseModel):
+    name: str
+    notes: str = ""
+
+
+class SetItem(BaseModel):
+    release_id: int
+    track_position: str = ""
+    track_title: str = ""
+
+
+class SetItemPatch(BaseModel):
+    track_position: str | None = None
+    track_title: str | None = None
+    bpm: str | None = None
+    key: str | None = None
+    tags: list[str] | None = None
+
+
+class SetPatch(BaseModel):
+    name: str | None = None
+    notes: str | None = None
+    master_bpm: str | None = None
+
+
+@app.patch("/api/sets/{sid}")
+def patch_set(sid: int, body: SetPatch):
+    for f in ("name", "notes", "master_bpm"):
+        v = getattr(body, f)
+        if v is not None:
+            db.x(f"UPDATE sets SET {f}=? WHERE id=?", (v.strip() or None if f == "master_bpm" else v, sid))
+    return get_set(sid)
+
+
+@app.get("/api/users/{uid}/tracks")
+def tracks(uid: int, src: str = "collection", q: str = "", limit: int = 300):
+    """Every track on your records (from cached details), searchable: the 'Tracks' library."""
+    if src == "digital":
+        ids = [r["release_id"] for r in db.q("SELECT DISTINCT release_id FROM digital WHERE user_id=?", (uid,))]
+    else:
+        ids = [r["release_id"] for r in db.q("SELECT release_id FROM items WHERE user_id=? AND kind=?",
+                                             (uid, "want" if src == "want" else "collection"))]
+    q = q.lower().strip()
+    out = []
+    for rid in ids:
+        c = card(rid)
+        for t in c.get("tracklist") or []:
+            row = {"release_id": rid, "position": t["position"], "title": t["title"],
+                   "artist": t.get("artist") or c.get("artist"), "record": c.get("title"), "label": c.get("label"),
+                   "catno": c.get("catno"), "year": c.get("year"), "duration": t.get("duration"),
+                   "bpm": t.get("bpm"), "key": t.get("key"), "video": t.get("video"), "thumb": c.get("thumb"),
+                   "styles": c.get("styles")}
+            if q and q not in " ".join(str(v or "") for v in (row["title"], row["artist"], row["record"],
+                                                              row["label"], row["catno"], row["bpm"], row["key"])).lower():
+                continue
+            out.append(row)
+    out.sort(key=lambda r: (not (r["bpm"] or r["key"]), (r["artist"] or "").lower(), r["record"] or "", r["position"] or ""))
+    return {"total": len(out), "tracks": out[:limit]}
+
+
+@app.get("/api/users/{uid}/sets")
+def list_sets(uid: int):
+    return db.q("SELECT s.*, (SELECT COUNT(*) FROM set_items i WHERE i.set_id=s.id) n FROM sets s "
+                "WHERE user_id=? ORDER BY created_at DESC", (uid,))
+
+
+@app.post("/api/users/{uid}/sets")
+def create_set(uid: int, body: NewSet):
+    sid = db.x("INSERT INTO sets(user_id, name, notes, created_at) VALUES (?,?,?,?)",
+               (uid, body.name, body.notes, time.time()))
+    return db.q1("SELECT * FROM sets WHERE id=?", (sid,))
+
+
+@app.get("/api/sets/{sid}")
+def get_set(sid: int):
+    s = db.q1("SELECT * FROM sets WHERE id=?", (sid,))
+    if not s:
+        raise HTTPException(404)
+    items = db.q("SELECT * FROM set_items WHERE set_id=? ORDER BY sort", (sid,))
+    owned = owned_ids(s["user_id"])
+    coll = {r["release_id"] for r in db.q("SELECT release_id FROM items WHERE user_id=? AND kind='collection'",
+                                          (s["user_id"],))}
+    s["items"] = [{**card(i["release_id"]), "track_position": i["track_position"], "track_title": i["track_title"],
+                   "sort": i["sort"], "bpm": i["bpm"], "key": i["mkey"], "duration": i["duration"],
+                   "tags": [t.strip() for t in (i["tags"] or "").split(",") if t.strip()],
+                   "meta": meta_public(db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?",
+                                             (i["release_id"], i["track_position"]))) if i["track_position"] else None,
+                   "in_collection": i["release_id"] in coll, "wanted": i["release_id"] in owned - coll}
+                  for i in items]
+    return s
+
+
+@app.delete("/api/sets/{sid}")
+def delete_set(sid: int):
+    db.x("DELETE FROM set_items WHERE set_id=?", (sid,))
+    db.x("DELETE FROM sets WHERE id=?", (sid,))
+    return {"ok": True}
+
+
+@app.post("/api/sets/{sid}/items")
+def add_set_item(sid: int, body: SetItem):
+    n = db.q1("SELECT COALESCE(MAX(sort), 0) + 1 n FROM set_items WHERE set_id=?", (sid,))["n"]
+    db.x("INSERT INTO set_items(set_id, release_id, track_position, track_title, sort, summary, duration) "
+         "VALUES (?,?,?,?,?,?,?) ON CONFLICT(set_id, release_id) DO UPDATE SET "
+         "track_position=excluded.track_position, track_title=excluded.track_title, duration=excluded.duration",
+         (sid, body.release_id, body.track_position, body.track_title, n, None,
+          _duration(body.release_id, body.track_position)))
+    m = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (body.release_id, body.track_position))
+    if m:
+        db.x("UPDATE set_items SET bpm=?, mkey=? WHERE set_id=? AND release_id=?",
+             (m["bpm"], m["mkey"], sid, body.release_id))
+    return get_set(sid)
+
+
+def _duration(rid, pos):
+    rel = db.cache_get(f"release:{rid}") or {}
+    for t in rel.get("tracklist") or []:
+        if t.get("position") == pos:
+            return t.get("duration") or None
+    return None
+
+
+@app.patch("/api/sets/{sid}/items/{rid}")
+def patch_set_item(sid: int, rid: int, body: SetItemPatch):
+    if body.track_position is not None:
+        db.x("UPDATE set_items SET track_position=?, track_title=?, duration=? WHERE set_id=? AND release_id=?",
+             (body.track_position, body.track_title or "", _duration(rid, body.track_position), sid, rid))
+    if body.track_position:
+        m = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, body.track_position))
+        db.x("UPDATE set_items SET bpm=?, mkey=? WHERE set_id=? AND release_id=?",
+             (m["bpm"] if m else None, m["mkey"] if m else None, sid, rid))
+    if body.bpm is not None:
+        db.x("UPDATE set_items SET bpm=? WHERE set_id=? AND release_id=?", (body.bpm, sid, rid))
+    if body.key is not None:
+        db.x("UPDATE set_items SET mkey=? WHERE set_id=? AND release_id=?", (body.key, sid, rid))
+    if body.tags is not None:
+        db.x("UPDATE set_items SET tags=? WHERE set_id=? AND release_id=?",
+             (",".join(t.strip() for t in body.tags if t.strip()), sid, rid))
+    if body.bpm is not None or body.key is not None:
+        it = db.q1("SELECT track_position FROM set_items WHERE set_id=? AND release_id=?", (sid, rid))
+        if it:
+            save_meta(rid, it["track_position"], body.bpm, body.key, db.q1("SELECT user_id FROM sets WHERE id=?", (sid,))["user_id"])
+    return get_set(sid)
+
+
+@app.get("/api/sets/{sid}/next")
+def set_next(sid: int):
+    s = db.q1("SELECT * FROM sets WHERE id=?", (sid,))
+    if not s:
+        raise HTTPException(404)
+    in_set = [r for r in (rel_for(i["release_id"]) for i in
+                          db.q("SELECT release_id FROM set_items WHERE set_id=? ORDER BY sort", (sid,))) if r]
+    coll = [r for r in (rel_for(i["release_id"]) for i in db.q(
+        "SELECT release_id FROM items WHERE user_id=? AND kind='collection'", (s["user_id"],))) if r]
+    return engine.next_from(in_set, coll)
+
+
+@app.delete("/api/sets/{sid}/items/{rid}")
+def remove_set_item(sid: int, rid: int):
+    db.x("DELETE FROM set_items WHERE set_id=? AND release_id=?", (sid, rid))
+    return get_set(sid)
+
+
+class Order(BaseModel):
+    release_ids: list[int]
+
+
+@app.post("/api/sets/{sid}/order")
+def reorder(sid: int, body: Order):
+    for i, rid in enumerate(body.release_ids):
+        db.x("UPDATE set_items SET sort=? WHERE set_id=? AND release_id=?", (i + 1, sid, rid))
+    return get_set(sid)
+
+
+@app.get("/api/sets/{sid}/export.csv", response_class=PlainTextResponse)
+def export_set(sid: int):
+    s = get_set(sid)
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["#", "Artist", "Record", "Track", "Track title", "BPM", "Key", "Time", "Label", "Cat#", "Year",
+                "Have it", "Discogs"])
+    for i, it in enumerate(s["items"], 1):
+        w.writerow([i, it.get("artist"), it.get("title"), it.get("track_position"), it.get("track_title"),
+                    it.get("bpm"), it.get("key"), it.get("duration"), it.get("label"), it.get("catno"),
+                    it.get("year"), "yes" if it.get("in_collection") else "to buy", it.get("uri")])
+    return PlainTextResponse(buf.getvalue(), media_type="text/csv",
+                             headers={"Content-Disposition": f'attachment; filename="{s["name"]}.csv"'})
+
+
+# ---------------------------------------------------------------- frontend
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(STATIC, "index.html"))
