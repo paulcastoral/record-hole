@@ -116,12 +116,27 @@ $("#saveUser").onclick = async () => {
 // Browser Back / swipe-back steps through views, searches and artist/label pages, restoring scroll.
 const nav = { restoring: false };
 function navKey(st) { return JSON.stringify([st.view, st.kind, st.id, st.q, st.t]); }
+function navLabel(st) {
+  if (!st) return "";
+  if (st.view === "entity") return st.name || (st.kind === "label" ? "the label" : "the artist");
+  if (st.view === "search") return `search “${st.q}”`;
+  return { dig: "Dig", library: "Collections", digital: "Digital crate", sets: "Sets", settings: "Settings" }[st.view] || st.view;
+}
+function updateBackBtn() {
+  const cur = history.state || {};
+  const prev = cur.prev;
+  $("#navBack").classList.toggle("hidden", !(cur.idx > 0));
+  $("#navBack").title = prev ? `Back to ${navLabel(prev)}` : "Back";
+}
 function navPush(st) {
   if (nav.restoring) return;
   const cur = history.state;
   if (cur && navKey(cur) === navKey(st)) return;
   if (cur) history.replaceState({ ...cur, scroll: window.scrollY }, "");
-  history.pushState(st, "", "#" + [st.view, st.kind, st.id, st.q && encodeURIComponent(st.q)].filter(Boolean).join("/"));
+  const idx = ((cur && cur.idx) || 0) + 1;
+  const prev = cur ? { view: cur.view, kind: cur.kind, q: cur.q, name: cur.name } : null;
+  history.pushState({ ...st, idx, prev }, "", "#" + [st.view, st.kind, st.id, st.q && encodeURIComponent(st.q)].filter(Boolean).join("/"));
+  updateBackBtn();
 }
 window.addEventListener("popstate", async e => {
   const st = e.state; if (!st || !state.uid) return;
@@ -133,7 +148,9 @@ window.addEventListener("popstate", async e => {
     else show(st.view);
   } finally { nav.restoring = false; }
   requestAnimationFrame(() => window.scrollTo(0, st.scroll || 0));
+  updateBackBtn();
 });
+$("#navBack").onclick = () => history.back();
 
 function show(view) {
   state.view = view;
@@ -1607,6 +1624,7 @@ async function openEntity(kind, id, page = 1) {
   try {
     const d = await api(`/api/users/${state.uid}/${kind}/${id}/discography?page=${page}`);
     srch.ent = d; srch.page = d.page;
+    if (page === 1 && history.state?.view === "entity" && !history.state.name) history.replaceState({ ...history.state, name: d.name }, "");
     srch.items = page === 1 ? d.items : srch.items.concat(d.items);
     $("#sHead").innerHTML = `<div class="ehead">
       <div class="cv ${d.image ? "" : "ini"}" style="background-image:url('${esc(d.image || "")}');${kind === "label" ? "border-radius:8px" : ""}">${d.image ? "" : esc(initials(d.name))}</div>
@@ -1825,6 +1843,6 @@ $("#settingsBody").onchange = e => {
 };
 $("#settingsBtn").onclick = () => state.uid && show("settings");
 
-history.replaceState({ view: "dig" }, "", location.pathname);
+history.replaceState({ view: "dig", idx: 0 }, "", location.pathname); updateBackBtn();
 setDisc(Number(store.get("adv", 45)));
 loadUsers();

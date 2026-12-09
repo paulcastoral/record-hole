@@ -608,3 +608,5 @@ body.docked #player .pmedia iframe, body.docked #player #ytHost { width: 100% !i
 #pThumb, #pTitle { cursor: pointer; }
 #pThumb:hover { outline: 2px solid var(--accent); }
 #pTitle:hover { text-decoration: underline; }
+
+.navback { font-size: 18px; padding: 4px 11px; margin-right: -12px; }
