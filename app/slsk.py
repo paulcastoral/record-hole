@@ -36,6 +36,8 @@ def get_cfg(uid):
 def set_cfg(uid, **vals):
     for k, v in vals.items():
         if k in DEFAULTS and v is not None:
+            if k == "api_key":
+                v = v.strip().strip('"').strip("'").strip()
             if k == "url":
                 v = v.strip().rstrip("/")
                 if v and not re.match(r"^https?://", v):
