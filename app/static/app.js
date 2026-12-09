@@ -553,6 +553,16 @@ async function toggleDigital(r, pos = "", title = "", artist = "") {
     body: { release_id: r.id, track_position: pos, track_title: title, track_artist: artist } })).keys;
 }
 
+// 🇺🇸 links to Discogs' marketplace filtered to US sellers. Cards cover every pressing of the record (its master);
+// the pressing picker links each exact pressing. (The API can't tell us seller locations, so it's a link, not a status.)
+const US = "ships_from=United+States";
+function usFlag(r, exact) {
+  const all = !exact && r.master_id;
+  const href = all ? `https://www.discogs.com/sell/list?master_id=${r.master_id}&${US}` : `https://www.discogs.com/sell/release/${r.id}?${US}`;
+  const tip = all ? "US sellers, all pressings of this record (opens Discogs)" : "US sellers, this exact pressing (opens Discogs)";
+  return `<a class="usflag" href="${href}" target="_blank" rel="noopener" title="${tip}">🇺🇸${all ? "<sup>all</sup>" : ""}</a>`;
+}
+
 function rcardHTML(r, o = {}) {
   const loved = state.wants.has(r.id) || r._lovedPressing;
   const ratio = r.have ? r.want / r.have : null;
@@ -574,8 +584,7 @@ function rcardHTML(r, o = {}) {
           <div><small>HAVE</small>${fmtNum(r.have)}</div>
           <div><small>WANT</small><span>${fmtNum(r.want)}${ratio != null ? ` · <span class="${ratio > 1 ? "hot" : ""}">${ratio.toFixed(1)}×</span>` : ""}</span></div>
           ${r.lowest_price ? `<div><small>FROM</small><span>$${Number(r.lowest_price).toFixed(2)}${r.num_for_sale ? ` · ${r.num_for_sale} for sale` : ""}
-            <a class="usflag" href="https://www.discogs.com/sell/release/${r.id}?ships_from=United+States" target="_blank" rel="noopener"
-               title="See copies shipping from the US on Discogs (the API can't tell us seller locations)">🇺🇸</a></span></div>` : ""}
+            ${usFlag(r)}</span></div>` : ""}
           ${r.rating ? `<div><small>RATED</small>★ ${Number(r.rating).toFixed(1)}</div>` : ""}
         </div>
         <div class="credits"><a class="credit" href="${esc(r.uri)}" target="_blank" title="${esc((r.reasons || []).join("\n"))}">Data provided by Discogs.</a>
@@ -1515,7 +1524,7 @@ function renderPressings() {
         <div class="pi">${flag ? `<div class="flag">${flag}</div>` : ""}
           <div class="l1">${[p.year, p.country, p.label, p.catno].filter(Boolean).map(esc).join(" · ")}</div>
           <div class="l2">${esc(p.format || "")}</div>
-          <div class="l3">Have ${fmtNum(p.have)} · Want ${fmtNum(p.want)}</div></div>
+          <div class="l3">Have ${fmtNum(p.have)} · Want ${fmtNum(p.want)} ${usFlag({ id: p.id }, true)}</div></div>
         <button class="chev" data-a="toggle">⌄</button>
         <button class="heart ${p.wanted ? "on" : ""}" data-a="heart" title="${p.wanted ? "On your wantlist" : "Add this pressing to your Discogs wantlist"}">${p.wanted ? "♥" : "♡"}</button>
       </div>
@@ -1524,6 +1533,7 @@ function renderPressings() {
   }).join("");
 }
 $("#prList").onclick = async e => {
+  if (e.target.closest(".usflag")) return;     // let the 🇺🇸 link open Discogs without toggling the row
   const b = e.target.closest("[data-a], [data-act]"); if (!b) return;
   const id = Number(e.target.closest(".pr").dataset.id);
   const p = press.pressings.find(x => x.id === id);

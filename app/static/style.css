@@ -654,3 +654,6 @@ a.brand { text-decoration: none; color: var(--ink); }
 .crate-stats .tags .tag { font-size: 12.5px; }
 .empty-s { color: var(--muted); font-size: 13.5px; }
 @media (max-width: 800px) { .hero { grid-template-columns: 1fr; } .quick { justify-content: flex-start; } }
+
+.usflag sup { font-family: var(--mono); font-size: 8.5px; color: var(--muted); margin-left: 1px; letter-spacing: .03em; }
+.pr .usflag { font-size: 13px; margin-left: 8px; }
