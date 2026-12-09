@@ -1090,8 +1090,8 @@ $("#mAdd").onclick = async () => {
 const player = { queue: [], i: 0, rec: null, records: [], ri: 0 };
 function ytId(uri) { const m = String(uri).match(/(?:v=|youtu\.be\/|embed\/)([\w-]{11})/); return m && m[1]; }
 
-const srcIcon = t => t.video ? `<span class="src">▶</span>` : listenSrc() === "youtube" ? `<span class="src yt">▷</span>` : `<span class="src pv">♪</span>`;
-const srcTip = t => t.video ? "Play (video linked on Discogs)" : listenSrc() === "youtube" ? "Play (full track found on YouTube)" : "Play a 30s Apple preview";
+const srcIcon = t => t.video ? `<span class="src">▶</span>` : listenSrc() !== "apple" ? `<span class="src yt">▷</span>` : `<span class="src pv">♪</span>`;
+const srcTip = t => t.video ? "Play (video linked on Discogs)" : listenSrc() !== "apple" ? "Play (full track found on YouTube)" : "Play a 30s Apple preview";
 // Listening source: "youtube" (full tracks: Discogs videos, else a YouTube search) or "apple" (30s previews).
 const listenSrc = () => store.get("listen", "youtube");
 
@@ -1104,7 +1104,7 @@ function trackQueue(r) {
 
 async function resolveEntry(q) {
   if (q.id || q.url || q.failed) return q;
-  if (listenSrc() === "youtube") {
+  if (listenSrc() !== "apple") {
     try {
       const y = await api(`/api/yt?artist=${encodeURIComponent(q.artist || "")}&title=${encodeURIComponent(q.track || q.title)}&duration=${encodeURIComponent(q.dur || "")}`);
       q.id = y.id; q.via = "YouTube search"; return q;
@@ -1191,7 +1191,7 @@ async function renderPlayer() {
   $("#pTrack").textContent = [`Track ${player.i + 1} of ${player.queue.length}${t?.duration ? ` (${t.duration})` : ""}`, r.year, r.label, q.via].filter(Boolean).join(" · ") + where;
   if (q.pos) { player.track = q.pos; $$(`.rcard[data-id="${r.id}"] .trk[data-pos="${CSS.escape(q.pos)}"], #recBody .trk[data-pos="${CSS.escape(q.pos)}"]`).forEach(x => x.classList.add("playing")); }
   $("#pPlay").textContent = "❚❚";
-  if (q.url || (player.deck && q.id)) {
+  if (q.url || ((player.deck || listenSrc() === "ytaudio") && q.id)) {
     const src = q.url || `/api/stream/${q.id}`;
     if (yt?.stopVideo) yt.stopVideo();
     player.mode = "audio";
@@ -1289,15 +1289,16 @@ function setPitch(p) {
   applyPitch();
 }
 // The embedded YouTube player can't do fine or vinyl-style pitch, so hand the track to an <audio> stream from della.
-function enterDeck() {
+function enterDeck(note) {
   const q = player.queue[player.i];
   if (!q?.id) return applyPitch();
   player.resumeAt = yt?.getCurrentTime ? yt.getCurrentTime() : 0;
   if (yt?.stopVideo) yt.stopVideo();
   player.deck = true;
-  $("#pNote").textContent = "Deck mode: streaming this track through your Record Hole server so it can be pitched.";
+  $("#pNote").textContent = note || "Deck mode: streaming this track through your Record Hole server so it can be pitched.";
   renderPlayer();
 }
+$("#pHideVid").onclick = () => enterDeck("Audio only: streaming through your Record Hole server (Settings → Listening makes this the default).");
 function pitchForEntry() {
   if (!player.setMode || !store.get("pAuto", true)) return;
   const it = player.records[player.ri], s = state.set;
@@ -1706,9 +1707,11 @@ function renderSettings() {
     <div class="keyex">A minor = 8A = Am = 1m · C major = 8B = C = 1d · E minor = 9A = Em = 2m</div></section>
   <section><h3>Listening</h3><p>What plays when you hit ▶. Tracks with a video on their Discogs page always play that video.</p>
     <div class="seg keynote" id="listenSeg">
-      <button data-l="youtube" class="${listenSrc() === "youtube" ? "on" : ""}">Full tracks · YouTube</button>
+      <button data-l="youtube" class="${listenSrc() === "youtube" ? "on" : ""}">Full tracks · YouTube player</button>
+      <button data-l="ytaudio" class="${listenSrc() === "ytaudio" ? "on" : ""}">Full tracks · audio only</button>
       <button data-l="apple" class="${listenSrc() === "apple" ? "on" : ""}">30s previews · Apple (faster)</button></div>
-    <div class="keyex">▶ video linked on Discogs · ▷ full track found by searching YouTube · ♪ Apple preview</div></section>
+    <div class="keyex">▶ video linked on Discogs · ▷ full track found by searching YouTube · ♪ Apple preview</div>
+    <p class="hint">YouTube's player has to stay visible (at least 200×200) or YouTube may stop it. <b>Audio only</b> streams the same tracks through your Record Hole server instead: no video, pitch is always ready, and each track takes a second or two longer to start.</p></section>
   <section><h3>BPM &amp; key analysis</h3><p>Audio is analyzed on this server's CPU. Apple previews are tried first.</p>
     <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when there's no Apple preview (most vinyl-only records)</label></section>
   <section><h3>Digging</h3>

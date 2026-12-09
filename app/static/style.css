@@ -550,3 +550,8 @@ body.docked #pMedia { bottom: 16px; }
 body.docked #player { left: auto; right: 0; bottom: 0; width: 0; height: 0; padding: 0; border: 0; overflow: visible; background: transparent; }
 body.docked #player .pmedia iframe, body.docked #player #ytHost { width: 100% !important; height: 100% !important; }
 @media (max-width: 720px) { #pMedia { right: 8px; } }
+
+.hidevid { position: absolute; top: 8px; right: 8px; z-index: 2; padding: 4px 10px; font-size: 12px; font-weight: 600;
+  background: #000b; color: #fff; border: 1px solid #fff4; border-radius: 20px; opacity: 0; transition: opacity .2s; }
+#pMedia:hover .hidevid, .hidevid:focus { opacity: 1; }
+@media (hover: none) { .hidevid { opacity: 1; } }
