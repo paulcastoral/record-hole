@@ -7,3 +7,17 @@ services:
       - "8077:8077"
     volumes:
       - ./data:/data
+
+  # Outside access without VPN (Cloudflare Tunnel). Off unless you start it with:
+  #   docker compose --profile tunnel up -d
+  # Put the tunnel token in a file named .env next to this one:  TUNNEL_TOKEN=eyJ...
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: recordhole-tunnel
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      - TUNNEL_TOKEN=${TUNNEL_TOKEN}
+    depends_on:
+      - recordhole
+    profiles: ["tunnel"]
