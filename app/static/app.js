@@ -2006,15 +2006,11 @@ $("#artImg").addEventListener("touchstart", e => { artX = e.touches[0].clientX; 
 $("#artImg").addEventListener("touchend", e => { if (artX == null) return; const dx = e.changedTouches[0].clientX - artX; if (Math.abs(dx) > 40) artStep(dx < 0 ? 1 : -1); artX = null; });
 
 const THEMES = [
-  { id: "hole", name: "Record Hole", year: "", sw: ["#13110f", "#1c1916", "#e8743b", "#f2b34a", "#efe6d8"] },
-  { id: "linn", name: "LinnDrum", year: "1982", sw: ["#232220", "#F26B0F", "#C41E1E", "#404040", "#4E3A2D"] },
-  { id: "mpc", name: "MPC60", year: "1988", sw: ["#E6E5E7", "#B2B0B3", "#86A8C4", "#E0625A", "#F2EBE5"] },
-  { id: "sp12", name: "SP-12", year: "1985", sw: ["#A3A3A6", "#1E4E99", "#4B87C1", "#ECE8E8", "#253f68"] },
   { id: "space", name: "Space Age", year: "1971", sw: ["#EC8A1E", "#DCDCD8", "#1E1E1D", "#FF9B2F", "#9FE6C4"] },
-  { id: "maestro", name: "Maestro Rhythm & Sound", year: "1968", sw: ["#0F0D0E", "#FF6E0A", "#B3E7E1", "#F7E400", "#FAFAFC"] },
+  { id: "night", name: "Space Age Night", year: "1971", sw: ["#4A2D1A", "#3B3C3F", "#2C3346", "#FF9B2F", "#74E8AD"] },
 ];
-function applyTheme(id) { document.documentElement.dataset.theme = id; store.set("theme", id); }
-applyTheme(store.get("theme", "hole"));
+function applyTheme(id) { if (!THEMES.some(t => t.id === id)) id = "space"; document.documentElement.dataset.theme = id; store.set("theme", id); }
+applyTheme(store.get("theme", "space"));
 const setHdr = () => document.documentElement.style.setProperty("--hdr", ($("header")?.offsetHeight || 62) + "px");
 setHdr(); addEventListener("resize", setHdr);
 
@@ -2023,7 +2019,7 @@ function renderSettings() {
   const kn = store.get("keyNote", "camelot");
   $("#settingsBody").innerHTML = `
   <section><h3>Look</h3><p>Color profiles from classic drum machines. Saved on this device.</p>
-    <div class="themes">${THEMES.map(t => `<div class="theme ${store.get("theme", "hole") === t.id ? "on" : ""}" data-theme-id="${t.id}">
+    <div class="themes">${THEMES.map(t => `<div class="theme ${store.get("theme", "space") === t.id ? "on" : ""}" data-theme-id="${t.id}">
       <div class="sw">${t.sw.map(c => `<i style="background:${c}"></i>`).join("")}</div>
       <div class="nm"><b>${esc(t.name)}</b><small>${t.year}</small></div></div>`).join("")}</div></section>
   <section class="keynote-s"><h3>Key notation</h3><p>How keys are shown everywhere. They're always stored the same way, so switching is safe.</p>
