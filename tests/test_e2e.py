@@ -639,3 +639,15 @@ def test_keyword_deep_cuts():
     have = {rid: fake_discogs.RELEASES[rid]["community"]["have"] for rid in pop}
     assert sorted(pop) == sorted(deep) and pop != deep
     assert have[deep[0]] <= have[pop[0]], "deep cuts start with the least-owned"
+
+
+def test_keyword_plus():
+    from app.main import kw_terms
+    assert kw_terms("holiday + christmas + Disco") == (["holiday", "christmas"], ["Disco"], [])
+    assert kw_terms("xmas+deep house+Funk / Soul") == (["xmas"], ["Deep House"], ["Funk / Soul"])
+    u = c.post("/api/users", json={"name": "KW3", "token": "kw3"}).json(); uid = u["id"]
+    labels = list(fake_discogs.LABELS.values())
+    a, b = labels[0].split()[0], labels[1].split()[0]
+    one = len(c.get(f"/api/users/{uid}/base", params={"base": f"keyword:popular|{a}"}).json()["records"])
+    both = len(c.get(f"/api/users/{uid}/base", params={"base": f"keyword:popular|{a} + {b}"}).json()["records"])
+    assert both > one, "+ adds the second word's matches"

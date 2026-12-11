@@ -227,6 +227,44 @@ def kw_tokens(kw):
     return [w for w in re.split(r"[^a-z0-9]+", (kw or "").lower()) if len(w) > 2]
 
 
+GENRES = {"electronic", "funk / soul", "funk", "soul", "jazz", "rock", "pop", "hip hop", "reggae", "latin", "blues",
+          "folk, world, & country", "classical", "stage & screen", "children's", "non-music", "brass & military"}
+STYLES = {"disco", "boogie", "house", "deep house", "garage house", "chicago house", "acid house", "techno", "detroit techno",
+          "electro", "italo-disco", "italo disco", "synth-pop", "new wave", "post-punk", "funk", "p.funk", "soul", "rhythm & blues",
+          "gospel", "jazz-funk", "soul-jazz", "fusion", "latin jazz", "bossa nova", "samba", "salsa", "afrobeat", "afrobeat",
+          "highlife", "reggae", "dub", "dancehall", "lovers rock", "ska", "rocksteady", "hip hop", "boom bap", "breaks",
+          "breakbeat", "downtempo", "ambient", "balearic", "leftfield", "nu-disco", "disco polo", "euro house", "hi nrg",
+          "freestyle", "new jack swing", "contemporary r&b", "swing", "big band", "easy listening", "lounge", "exotica",
+          "psychedelic rock", "garage rock", "rock & roll", "rockabilly", "doo wop", "surf", "country", "bluegrass",
+          "novelty", "comedy", "holiday", "spoken word", "soundtrack", "musical", "library", "minimal", "tech house",
+          "progressive house", "trance", "drum n bass", "jungle", "uk garage", "dubstep", "industrial", "ebm", "synthwave"}
+
+
+def kw_terms(kw):
+    """'holiday + christmas + disco' -> words to search (any of them) and styles/genres the records must have."""
+    words, styles, genres = [], [], []
+    for part in [p.strip() for p in re.split(r"\s*\+\s*", kw or "") if p.strip()]:
+        low = part.lower()
+        if low in STYLES and low not in ("holiday",):
+            styles.append(next((s for s in STYLE_NAMES if s.lower() == low), part.title()))
+        elif low in GENRES:
+            genres.append(part.title() if low != "funk / soul" else "Funk / Soul")
+        else:
+            words.append(part)
+    return words or [kw], styles, genres
+
+
+STYLE_NAMES = ["Disco", "Boogie", "House", "Deep House", "Garage House", "Chicago House", "Acid House", "Techno", "Detroit Techno",
+               "Electro", "Italo-Disco", "Synth-pop", "New Wave", "Post-Punk", "Funk", "P.Funk", "Soul", "Rhythm & Blues", "Gospel",
+               "Jazz-Funk", "Soul-Jazz", "Fusion", "Latin Jazz", "Bossa Nova", "Samba", "Salsa", "Afrobeat", "Highlife", "Reggae",
+               "Dub", "Dancehall", "Lovers Rock", "Ska", "Rocksteady", "Boom Bap", "Breaks", "Breakbeat", "Downtempo", "Ambient",
+               "Balearic", "Leftfield", "Nu-Disco", "Euro House", "Hi NRG", "Freestyle", "New Jack Swing", "Contemporary R&B",
+               "Swing", "Big Band", "Easy Listening", "Lounge", "Exotica", "Psychedelic Rock", "Garage Rock", "Rock & Roll",
+               "Rockabilly", "Doo Wop", "Surf", "Country", "Bluegrass", "Novelty", "Comedy", "Spoken Word", "Soundtrack", "Musical",
+               "Library", "Minimal", "Tech House", "Progressive House", "Trance", "Drum n Bass", "Jungle", "UK Garage", "Dubstep",
+               "Industrial", "EBM", "Synthwave"]
+
+
 def kw_parse(val):
     """'deep|holiday' -> ('deep', 'holiday'); plain 'holiday' -> ('popular', 'holiday')."""
     mode, sep, kw = val.partition("|")
@@ -258,14 +296,22 @@ def keyword_hits(d, kw, vinyl=True, pages=4):
     if hit:
         return hit
     items = {}
-    for field in ("q", "track"):
-        for page in range(1, pages + 1):
-            params = {field: kw, "type": "release", "per_page": 100, "page": page}
+    words, styles, genres = kw_terms(kw)
+    per = max(1, pages // len(words)) if len(words) > 1 else pages
+    for word in words:
+      for field in ("q", "track"):
+        for page in range(1, per + 1):
+            params = {field: word, "type": "release", "per_page": 100, "page": page}
             if vinyl:
                 params["format"] = "Vinyl"
-            res = d.get("/database/search", params, cache_key=f"kwsearch:{field}:{ck}:{page}", ttl=60 * 60 * 24) or {}
+            for s in styles[:1]:
+                params["style"] = s
+            for g in genres[:1]:
+                params["genre"] = g
+            res = d.get("/database/search", params, cache_key=f"kwsearch:{field}:{ck}:{word.lower()}:{page}", ttl=60 * 60 * 24) or {}
             for it in res.get("results") or []:
-                if it.get("id"):
+                st = set(it.get("style") or []) | set(it.get("genre") or [])
+                if it.get("id") and all(s in st for s in styles[1:] + genres[1:]):
                     items.setdefault(it["id"], {**it, "_track": field == "track"})
             if page >= ((res.get("pagination") or {}).get("pages") or 1):
                 break
@@ -478,7 +524,7 @@ def start_dig(uid: int, body: DigReq):
 def kw_mix(uid, body, client, rels, exclude, keys, own_artists, out):
     """Keyword dig: the matches themselves (most collected first) plus the deep-dive finds that also match."""
     mode, kw = kw_parse(body.base.split(":", 1)[1])
-    toks = kw_tokens(kw)
+    toks = kw_tokens(" ".join(kw_terms(kw)[0]))
     info = {h["id"]: h for h in keyword_hits(client, kw)}
     chip = {"t": f"Matches “{kw}”", "k": "kw", "c": "kw", "name": kw}
     seen = {r["id"] for r in out["results"]}
