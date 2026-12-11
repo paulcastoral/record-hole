@@ -1588,7 +1588,8 @@ $$(".ppre").forEach(b => b.onclick = () => { if (player.range < 6) player.range 
 $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; applyPitch(); };
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
 // One tap on the BPM readout: analyze this track's audio and fill in BPM + key. "edit" opens the full BPM & KEY dialog.
-$("#pBpmBox").onclick = async () => {
+$("#pBpmBox").onclick = async e => {
+  if (e.target.closest("#pBpmEdit")) { e.stopPropagation(); return $("#pBpmEdit").onclick(); }
   const q = player.queue[player.i], r = player.rec; if (!r || !q?.pos || $("#pBpmBox").classList.contains("busy")) return;
   const t = curTrack();
   if (t?.bpm && !confirm("This track already has a BPM. Analyze the audio again?")) return;

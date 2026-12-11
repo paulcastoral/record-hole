@@ -1039,3 +1039,5 @@ button.pbpm:disabled { cursor: default; opacity: .6; }
 .hcol { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
 .hcol .htrack { width: 100%; }
 .preset { padding: 2px 12px !important; font-size: 11.5px !important; height: 22px; }
+.pbpm .bpmlbl { display: inline-flex; flex-direction: column; align-items: flex-start; line-height: 1.05; margin-left: 6px; }
+.pbpm .pbpmedit { font-size: 10.5px; margin-top: 2px; }
