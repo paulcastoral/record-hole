@@ -222,13 +222,23 @@ $$("#baseSeg button").forEach(b => b.onclick = async () => {
   state.base = b.dataset.base; state.styleSel = {};
   await refreshBase();
 });
+function kwLabel(base) {
+  const [m, kw] = base.slice(8).includes("|") ? base.slice(8).split("|") : ["popular", base.slice(8)];
+  return `“${kw}”${m === "deep" ? " deep cuts" : m === "mix" ? " (mixed)" : ""}`;
+}
 async function kwFind() {
   const kw = $("#kwInput").value.trim(); if (!kw) return;
-  state.base = `keyword:${kw}`; state.styleSel = {};
+  state.base = `keyword:${state.kwMode || "popular"}|${kw}`; state.styleSel = {};
   $("#baseCount").textContent = "searching…";
   await refreshBase();
 }
 $("#kwGo").onclick = kwFind;
+$("#kwMode").onclick = e => {
+  const b = e.target.closest("[data-m]"); if (!b) return;
+  state.kwMode = b.dataset.m;
+  $$("#kwMode button").forEach(x => x.classList.toggle("on", x === b));
+  if ($("#kwInput").value.trim()) kwFind();
+};
 $("#kwInput").onkeydown = e => { if (e.key === "Enter") kwFind(); };
 $("#oneRec").onchange = async () => {
   const m = $("#oneRec").value.match(/\[(\d+)\]$/);
@@ -380,7 +390,7 @@ async function runDig() {
   $("#digEmpty").classList.add("hidden");
   const eb = effectiveBase();
   const base_label = eb.startsWith("release:") ? ($("#oneRec").value || "").replace(/ \[\d+\]$/, "") :
-    eb.startsWith("folder:") ? $("#folderOnly").selectedOptions[0]?.textContent : eb.startsWith("keyword:") ? `“${eb.slice(8)}”` : (eb.startsWith("artist:") || eb.startsWith("label:")) ? state.baseName : null;
+    eb.startsWith("folder:") ? $("#folderOnly").selectedOptions[0]?.textContent : eb.startsWith("keyword:") ? kwLabel(eb) : (eb.startsWith("artist:") || eb.startsWith("label:")) ? state.baseName : null;
   const params = { crate: state.crate, base: eb, base_label, ...narrowParams(),
     skip_owned: $("#optOwned").checked, skip_seen: $("#optSeen").checked, new_only: $("#optNew").checked, vinyl_only: $("#optVinyl").checked,
     adventure: $("#adv").value / 100, depth: Number($("#depthSel").value) };
@@ -437,7 +447,7 @@ function baseLabel(p) {
   const crate = !p.crate || p.crate === "me" ? "your" : p.crate.startsWith("d:") ? `${p.crate.slice(2)}'s` :
     `${state.users.find(u => "u:" + u.id === p.crate)?.name || "a friend"}'s`;
   const b = p.base || p.seed || "collection";
-  if (b.startsWith("keyword:")) return `Discogs vinyl matching “${b.slice(8)}”`;
+  if (b.startsWith("keyword:")) return `Discogs vinyl matching ${kwLabel(b)}`;
   if (b.startsWith("artist:") || b.startsWith("label:")) return `${state.baseName || "this " + b.split(":")[0]} (${b.split(":")[0]})`;
   const what = b === "want" ? "wantlist" : b === "both" ? "collection + wantlist" : b.startsWith("release:") ? "one record" :
     b.startsWith("folder:") ? "folder" : b === "found" ? "finds" : "collection";

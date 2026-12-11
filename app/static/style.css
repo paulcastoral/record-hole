@@ -996,3 +996,4 @@ body.pitch-open[data-view="sets"] .vidtab { bottom: 236px; }
 body:not(.docked) .vidtab { bottom: 112px; }
 body:not(.docked) #player:not(.audioonly) ~ .vidtab { bottom: 329px; }
 body.docked #player:not(.audioonly) ~ .vidtab { bottom: 233px; }
+.kwmode { margin-top: 10px; display: flex; } .kwmode button { flex: 1; }

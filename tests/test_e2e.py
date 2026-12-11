@@ -629,3 +629,13 @@ def test_keyword_dig():
     scores = [r["score"] for r in out["results"]]
     assert scores == sorted(scores, reverse=True)
     assert c.get(f"/api/users/{uid}/base", params={"base": "keyword:zzqqxx"}).status_code == 400
+
+
+def test_keyword_deep_cuts():
+    u = c.post("/api/users", json={"name": "KW2", "token": "kw2"}).json(); uid = u["id"]
+    word = next(iter(fake_discogs.LABELS.values())).split()[0]
+    pop = [r["id"] for r in c.get(f"/api/users/{uid}/base", params={"base": f"keyword:popular|{word}"}).json()["records"]]
+    deep = [r["id"] for r in c.get(f"/api/users/{uid}/base", params={"base": f"keyword:deep|{word}"}).json()["records"]]
+    have = {rid: fake_discogs.RELEASES[rid]["community"]["have"] for rid in pop}
+    assert sorted(pop) == sorted(deep) and pop != deep
+    assert have[deep[0]] <= have[pop[0]], "deep cuts start with the least-owned"

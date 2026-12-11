@@ -227,7 +227,30 @@ def kw_tokens(kw):
     return [w for w in re.split(r"[^a-z0-9]+", (kw or "").lower()) if len(w) > 2]
 
 
-def keyword_hits(d, kw, vinyl=True, pages=2):
+def kw_parse(val):
+    """'deep|holiday' -> ('deep', 'holiday'); plain 'holiday' -> ('popular', 'holiday')."""
+    mode, sep, kw = val.partition("|")
+    return (mode, kw) if sep and mode in ("popular", "mix", "deep") else ("popular", val)
+
+
+def kw_order(hits, mode):
+    pop = lambda h: (h.get("have") or 0) + 2 * (h.get("want") or 0)
+    popular = sorted(hits, key=lambda h: -pop(h))
+    if mode == "popular":
+        return popular
+    # deep cuts: fewest owners first, the sought-after ones (wants) ahead of the ignored ones
+    deep = sorted(hits, key=lambda h: ((h.get("have") or 0) - 0.5 * min(h.get("want") or 0, h.get("have") or 0), -(h.get("want") or 0)))
+    if mode == "deep":
+        return deep
+    out, seen = [], set()
+    for a, b in zip(deep, popular):   # mix: alternate an obscure one and a well-known one
+        for h in (a, b):
+            if h["id"] not in seen:
+                seen.add(h["id"]); out.append(h)
+    return out
+
+
+def keyword_hits(d, kw, vinyl=True, pages=4):
     """Discogs releases matching a keyword in the title/artist/label *or* a track title, most collected first.
     Each hit is cached as basic info so the sidebar can count and narrow them like any other base."""
     ck = f"kw:{'v' if vinyl else 'a'}:{kw.lower().strip()}"
@@ -248,7 +271,7 @@ def keyword_hits(d, kw, vinyl=True, pages=2):
                 break
     ranked = sorted(items.values(), key=lambda it: -((it.get("community") or {}).get("have", 0) + 2 * (it.get("community") or {}).get("want", 0)))
     out = []
-    for it in ranked[:200]:
+    for it in ranked[:500]:
         artist, _, title = (it.get("title") or "").partition(" - ")
         if not title:
             artist, title = "", artist
@@ -300,10 +323,11 @@ def base_ids(uid, crate, base):
         return [int(val)]
     if kind == "keyword":
         u = user_or_404(uid)
-        hits = keyword_hits(Discogs(u["token"]), val)
+        mode, kw = kw_parse(val)
+        hits = keyword_hits(Discogs(u["token"]), kw)
         if not hits:
-            raise HTTPException(400, f"Discogs has no vinyl matching “{val}”. Try another word.")
-        return [h["id"] for h in hits]
+            raise HTTPException(400, f"Discogs has no vinyl matching “{kw}”. Try another word.")
+        return [h["id"] for h in kw_order(hits, mode)][:250]
     raise HTTPException(400, f"Unknown base {base}")
 
 
@@ -453,7 +477,7 @@ def start_dig(uid: int, body: DigReq):
 
 def kw_mix(uid, body, client, rels, exclude, keys, own_artists, out):
     """Keyword dig: the matches themselves (most collected first) plus the deep-dive finds that also match."""
-    kw = body.base.split(":", 1)[1]
+    mode, kw = kw_parse(body.base.split(":", 1)[1])
     toks = kw_tokens(kw)
     info = {h["id"]: h for h in keyword_hits(client, kw)}
     chip = {"t": f"Matches “{kw}”", "k": "kw", "c": "kw", "name": kw}
@@ -463,10 +487,8 @@ def kw_mix(uid, body, client, rels, exclude, keys, own_artists, out):
         if r["id"] in info or (toks and any(t in text for t in toks)):
             r["score"] = min(100, r["score"] + 25)
             r["chips"] = [chip] + (r.get("chips") or [])[:2]
-    pops = [((info.get(r["id"]) or {}).get("have") or 0) + 2 * ((info.get(r["id"]) or {}).get("want") or 0) for r in rels]
-    top = max(pops, default=1) or 1
-    added = 0
-    for r, pop in zip(rels, pops):
+    added, n = 0, max(len(rels), 1)
+    for i, r in enumerate(rels):     # rels come in the order you asked for (popular, mix or deep cuts)
         if added >= 40 or r["id"] in exclude or r["id"] in seen:
             continue
         artist = ", ".join(engine._clean(a.get("name")) for a in r.get("artists") or [])
@@ -483,7 +505,7 @@ def kw_mix(uid, body, client, rels, exclude, keys, own_artists, out):
             "uri": f"https://www.discogs.com/release/{r['id']}"}
         h = info.get(r["id"]) or {}
         s.update(have=s.get("have") or h.get("have"), want=s.get("want") or h.get("want"),
-                 score=max(1, round(45 + 50 * math.log1p(pop) / math.log1p(top))), chips=[chip], reasons=[f"matches “{kw}”"],
+                 score=max(1, round(95 - 45 * i / n)), chips=[chip], reasons=[f"matches “{kw}”"],
                  new_artist=bool(artist) and not any(engine._norm(a) in own_artists for a in artist.split(", ")))
         out["results"].append(s)
         seen.add(r["id"]); added += 1
