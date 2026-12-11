@@ -980,3 +980,9 @@ body.pitch-open[data-view="sets"] .vidtab { bottom: 236px; }
 :is([data-theme="space"], [data-theme="night"]) .pslot :is(#pPrev, #pNext, #pSmart, #pPitchBtn, #rh) { width: 40px; height: 40px; font-size: 13px; }
 :is([data-theme="space"], [data-theme="night"]) .pslot :is(.pp, #rh) { width: 52px !important; height: 52px !important; }
 :is([data-theme="space"], [data-theme="night"]) .pslot .pctl { gap: 11px !important; }
+
+/* dig: the genre/style filter bar stays pinned while you scroll the results */
+#resStyles:not(:empty) { position: sticky; top: var(--hdr, 62px); z-index: 4; background: var(--bg); padding: 10px 0; margin-bottom: 6px; }
+:is([data-theme="space"], [data-theme="night"]) #resStyles:not(:empty) {
+  background: var(--brushed); padding: 10px 12px; border-radius: 0 0 12px 12px; box-shadow: var(--metal-shadow); gap: 10px;
+}

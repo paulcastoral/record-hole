@@ -597,7 +597,7 @@ function rcardHTML(r, o = {}) {
     </div>
     ${o.sheet && r.tracklist === undefined ? `<div class="tracks"><p class="muted">Loading tracks…</p></div>` : tracksHTML(o.sheet ? { ...r, _allTracks: true, lean: false } : r)}
     <div class="ractions">
-      <button class="digfrom" data-act="digfrom">⛏ Dig from this</button>
+      <button class="digfrom" data-act="digfrom">⛏ Dig from</button>
       ${o.sheet ? "" : `<button class="icon" data-act="play" title="Play all tracks">▶</button>`}
       ${o.owned ? `<span class="ownpill" title="In your collection">✓ In your collection</span>` : `<button class="icon ${loved ? "loved" : ""}" data-act="love" title="Discogs wantlist: ${o.kind === "want" ? "remove or re-add" : "pick a pressing"}">${loved ? "♥" : "♡"}</button>`}
       <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Digital crate (local, not Discogs)">${USB}</button>
@@ -1896,7 +1896,7 @@ async function openEntity(kind, id, page = 1) {
       <div class="cv ${d.image ? "" : "ini"}" style="background-image:url('${esc(d.image || "")}');${kind === "label" ? "border-radius:8px" : ""}">${d.image ? "" : esc(initials(d.name))}</div>
       <div><button id="entBack" class="ghost sm">← Back</button><h2>${esc(d.name)}</h2>
         ${d.profile ? `<p>${esc(d.profile.replace(/\[[a-z]=?([^\]]*)\]/gi, "$1"))}</p>` : ""}
-        <button id="entDig">⛏ Dig from this ${kind}</button> <a href="https://www.discogs.com/${kind}/${d.id}" target="_blank"><button class="ghost">Discogs ↗</button></a></div></div>`;
+        <button id="entDig">⛏ Dig from ${kind}</button> <a href="https://www.discogs.com/${kind}/${d.id}" target="_blank"><button class="ghost">Discogs ↗</button></a></div></div>`;
     $("#sBody").innerHTML = `<div class="tiles">${srch.items.map(recTile).join("")}</div>`;
     $("#sMore").classList.toggle("hidden", d.page >= d.pages);
   } catch (err) { $("#sHead").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
