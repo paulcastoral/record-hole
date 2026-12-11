@@ -1050,7 +1050,7 @@ def digital_audio(uid: int, item_id: int):
         raise HTTPException(502, f"Couldn't get the audio: {str(e)[:120]}")
     ext = os.path.splitext(path)[1] or ".m4a"
     name = re.sub(r'[\\/:*?"<>|]+', "", f"{artist} - {title}").strip()[:120] or vid
-    return FileResponse(path, media_type="audio/mp4" if ext == ".m4a" else "application/octet-stream", filename=name + ext)
+    return FileResponse(path, media_type="audio/mp4" if ext == ".m4a" else "application/octet-stream", filename=f"{name} (LBR){ext}")
 
 
 class SlskSearch(BaseModel):
