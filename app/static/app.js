@@ -1758,8 +1758,8 @@ function renderDigital() {
     const q = encodeURIComponent(`${who} ${what}`.replace(/\(\d+\)/g, "").trim());
     const cn = (d.crates || []).map(id => dcrates.find(c => c.id === id)?.name).filter(Boolean);
     return `<div class="drow ${d.status === "bought" ? "bought" : ""}" data-item="${d.item_id}">
+      <button data-a="crate" class="dcadd ${cn.length ? "on" : ""}" title="${cn.length ? "In crates: " + esc(cn.join(", ")) + " · tap to change" : "Add to a crate"}">+C</button>
       ${thumbOr(d.thumb, d.label)}
-      <button data-a="crate" class="dcadd ${cn.length ? "on" : ""}" title="${cn.length ? "In: " + esc(cn.join(", ")) + " · tap to change" : "Add to a crate"}">${cn.length ? `${CRATEI} ${cn.length === 1 ? esc(cn[0]).slice(0, 14) : cn.length + " crates"}` : "＋ Crate"}</button>
       <div class="main"><b>${d.track_position ? `${esc(d.track_position)} · ${esc(d.track_title)}` : `${esc(d.title)} <span>(whole record)</span>`}</b>
         <span>${esc(who)}${d.track_position ? ` — from ${esc(d.title)}` : ""}</span>
         <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div>
