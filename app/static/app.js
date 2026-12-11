@@ -774,6 +774,8 @@ function dockPlayer() {
   if (!slot || $("#player").classList.contains("hidden")) return undockPlayer();
   slot.appendChild($("#pMain"));
   document.body.classList.add("docked");
+  // On narrower screens (iPad) the video would sit on top of the pop-up's controls, so tuck it away.
+  if (innerWidth < 1200 && player.mode === "yt" && !player.forceVideo && player.queue[player.i]?.id) $("#pHideVid").click();
 }
 function renderRecord() {
   undockPlayer();
@@ -1326,7 +1328,8 @@ async function renderPlayer() {
   $("#pTrack").textContent = [`Track ${player.i + 1} of ${player.queue.length}${t?.duration ? ` (${t.duration})` : ""}`, r.year, r.label, q.via].filter(Boolean).join(" · ") + where;
   if (q.pos) { player.track = q.pos; $$(`.rcard[data-id="${r.id}"] .trk[data-pos="${CSS.escape(q.pos)}"], #recBody .trk[data-pos="${CSS.escape(q.pos)}"]`).forEach(x => x.classList.add("playing")); }
   $("#pPlay").textContent = "❚❚";
-  if (q.url || ((player.deck || listenSrc() === "ytaudio") && q.id)) {
+  const tuck = document.body.classList.contains("docked") && innerWidth < 1200 && !player.forceVideo;   // iPad: keep the video off the pop-up
+  if (q.url || ((player.deck || ((listenSrc() === "ytaudio" || tuck) && !player.forceVideo)) && q.id)) {
     const src = q.url || `/api/stream/${q.id}`;
     if (yt?.stopVideo) yt.stopVideo();
     player.mode = "audio";
@@ -1336,20 +1339,22 @@ async function renderPlayer() {
     pitchForEntry(); applyPitch();
     audio().play().catch(() => {});
     prefetchNext();
+    vidTab(!q.url && !!q.id);
     return;
   }
-  player.mode = "yt";
+  player.mode = "yt"; vidTab(false);
   $("#ytHost").classList.remove("off"); $("#player").classList.remove("audioonly");
+  const startAt = Math.floor(player.resumeAt || 0); player.resumeAt = 0;
   if (await loadYT()) {
     if (!yt) {
       yt = new YT.Player("ytHost", { host: "https://www.youtube-nocookie.com", videoId: q.id,
-        playerVars: { autoplay: 1, playsinline: 1, rel: 0 },
+        playerVars: { autoplay: 1, playsinline: 1, rel: 0, start: startAt },
         events: { onStateChange: e => {
           if (e.data === YT.PlayerState.ENDED) step(1);
           if (e.data === YT.PlayerState.PLAYING) $("#pPlay").textContent = "❚❚";
           if (e.data === YT.PlayerState.PAUSED) $("#pPlay").textContent = "▶";
         } } });
-    } else yt.loadVideoById(q.id);
+    } else yt.loadVideoById({ videoId: q.id, startSeconds: startAt });
   } else {   // API blocked: plain embed (no progress bar)
     player.mode = "iframe";
     $("#ytHost").outerHTML = `<iframe id="ytHost" src="https://www.youtube-nocookie.com/embed/${q.id}?autoplay=1" allow="autoplay; encrypted-media"></iframe>`;
@@ -1436,7 +1441,17 @@ function enterDeck(note) {
   $("#pNote").textContent = note || "Deck mode: streaming this track through your Record Hole server so it can be pitched.";
   renderPlayer();
 }
-$("#pHideVid").onclick = () => enterDeck("Audio only: streaming through your Record Hole server (Settings → Listening makes this the default).");
+$("#pHideVid").onclick = () => { player.forceVideo = false; enterDeck("Video tucked away: the music keeps going through your Record Hole server. Tap ▶ Video to bring it back."); };
+// Bring the YouTube video back from audio-only, picking up where the audio is.
+function vidTab(can) { $("#pVidTab").classList.toggle("hidden", !can || player.mode !== "audio" || $("#player").classList.contains("hidden")); }
+$("#pVidTab").onclick = () => {
+  const q = player.queue[player.i]; if (!q?.id) return;
+  player.resumeAt = audio().currentTime || 0;
+  audio().pause();
+  if (player.pitch) { player.pitch = 0; $("#pNote").textContent = "The video can't be pitched, so pitch is back to 0."; }
+  player.deck = false; player.forceVideo = true;
+  renderPlayer();
+};
 function pitchForEntry() {
   if (!player.setMode || !store.get("pAuto", true)) return;
   const it = player.records[player.ri], s = state.set;
@@ -1501,7 +1516,7 @@ function openPlayingRecord() {
 $("#pThumb").onclick = openPlayingRecord;
 $("#pTitle").onclick = openPlayingRecord;
 
-$("#pClose").onclick = () => {
+$("#pClose").onclick = () => { $("#pVidTab").classList.add("hidden");
   undockPlayer();
   $("#player").classList.add("hidden"); player.records = []; player.setMode = null;
   if (state.view === "sets" && state.set) renderSet();

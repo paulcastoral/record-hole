@@ -948,3 +948,9 @@ a.brand { text-decoration: none; color: var(--ink); }
 body:not(.docked):not([data-view="sets"]) :is(#pPitchBtn, #pitchPanel) { display: none !important; }
 body.pitch-open:not(.docked):not([data-view="sets"]) { padding-bottom: 130px; }
 body.pitch-open:not(.docked):not([data-view="sets"]) #pMedia { bottom: 112px; }
+
+/* tucked-away video: a small tab brings it back */
+.vidtab { position: fixed; right: 16px; bottom: 112px; z-index: 46; padding: 6px 14px !important; font-size: 13px; border-radius: 20px !important; }
+body.docked .vidtab { bottom: 16px; }
+body.pitch-open[data-view="sets"] .vidtab { bottom: 236px; }
+.hidevid { opacity: 1 !important; }
