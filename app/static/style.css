@@ -986,3 +986,8 @@ body.pitch-open[data-view="sets"] .vidtab { bottom: 236px; }
 :is([data-theme="space"], [data-theme="night"]) #resStyles:not(:empty) {
   background: var(--brushed); padding: 10px 12px; border-radius: 0 0 12px 12px; box-shadow: var(--metal-shadow); gap: 10px;
 }
+
+/* keyword dig */
+.kwrow { margin-top: 12px; } .kwrow .row { gap: 8px; } .kwrow input { flex: 1; }
+.tag.kw { background: linear-gradient(180deg, #ffcf8a, #f5a03c) !important; color: #3a1a02 !important; }
+#baseSeg { flex-wrap: wrap; }

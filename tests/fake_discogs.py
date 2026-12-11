@@ -147,7 +147,7 @@ def handler(req: httpx.Request):
                               "artist": r["artists"][0]["name"], "year": r["year"], "thumb": ""})
         return j(page(items, req, "releases"))
     if path == "/database/search":
-        q = req.url.params.get("q", "").lower(); t = req.url.params.get("type")
+        q = (req.url.params.get("q") or req.url.params.get("track") or "").lower(); t = req.url.params.get("type")
         if t == "artist":
             res = [{"id": a, "type": "artist", "title": n, "thumb": ""} for a, n in ARTISTS.items() if q in n.lower()]
         elif t == "label":

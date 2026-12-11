@@ -2,6 +2,7 @@
 import csv
 import io
 import json
+import math
 import os
 import random
 import re
@@ -222,6 +223,48 @@ def rel_for(rid):
     return engine.basic_to_rel(bi, rid) if bi else None
 
 
+def kw_tokens(kw):
+    return [w for w in re.split(r"[^a-z0-9]+", (kw or "").lower()) if len(w) > 2]
+
+
+def keyword_hits(d, kw, vinyl=True, pages=2):
+    """Discogs releases matching a keyword in the title/artist/label *or* a track title, most collected first.
+    Each hit is cached as basic info so the sidebar can count and narrow them like any other base."""
+    ck = f"kw:{'v' if vinyl else 'a'}:{kw.lower().strip()}"
+    hit = db.cache_get(ck, ttl=60 * 60 * 24)
+    if hit:
+        return hit
+    items = {}
+    for field in ("q", "track"):
+        for page in range(1, pages + 1):
+            params = {field: kw, "type": "release", "per_page": 100, "page": page}
+            if vinyl:
+                params["format"] = "Vinyl"
+            res = d.get("/database/search", params, cache_key=f"kwsearch:{field}:{ck}:{page}", ttl=60 * 60 * 24) or {}
+            for it in res.get("results") or []:
+                if it.get("id"):
+                    items.setdefault(it["id"], {**it, "_track": field == "track"})
+            if page >= ((res.get("pagination") or {}).get("pages") or 1):
+                break
+    ranked = sorted(items.values(), key=lambda it: -((it.get("community") or {}).get("have", 0) + 2 * (it.get("community") or {}).get("want", 0)))
+    out = []
+    for it in ranked[:200]:
+        artist, _, title = (it.get("title") or "").partition(" - ")
+        if not title:
+            artist, title = "", artist
+        if not db.cache_get(f"bi:{it['id']}") and not db.cache_get(f"release:{it['id']}"):
+            db.cache_put(f"bi:{it['id']}", {
+                "id": it["id"], "title": title, "year": int(it["year"]) if str(it.get("year") or "").isdigit() else None,
+                "artists": [{"name": a.strip()} for a in artist.split(",") if a.strip()],
+                "labels": [{"name": n, "catno": it.get("catno")} for n in (it.get("label") or [])[:1]],
+                "styles": it.get("style") or [], "genres": it.get("genre") or [],
+                "formats": [{"name": f} for f in (it.get("format") or [])[:1]], "thumb": it.get("thumb")})
+        c = it.get("community") or {}
+        out.append({"id": it["id"], "have": c.get("have"), "want": c.get("want"), "cover": it.get("cover_image"), "track": it["_track"]})
+    db.cache_put(ck, out)
+    return out
+
+
 def base_ids(uid, crate, base):
     """crate: me | u:<user id on this server> | d:<any discogs username>."""
     if crate.startswith("d:"):
@@ -255,6 +298,12 @@ def base_ids(uid, crate, base):
             "SELECT release_id FROM items WHERE user_id=? AND kind='collection' AND folder_id=?", (owner, int(val)))]
     if kind == "release":
         return [int(val)]
+    if kind == "keyword":
+        u = user_or_404(uid)
+        hits = keyword_hits(Discogs(u["token"]), val)
+        if not hits:
+            raise HTTPException(400, f"Discogs has no vinyl matching “{val}”. Try another word.")
+        return [h["id"] for h in hits]
     raise HTTPException(400, f"Unknown base {base}")
 
 
@@ -360,8 +409,9 @@ def start_dig(uid: int, body: DigReq):
     def work(progress):
         client = Discogs(u["token"])
         rels = []
+        is_kw = body.base.startswith("keyword:")
         for i, rid in enumerate(ids):
-            rel = client.release(rid, fetch=len(ids) <= 40) or rel_for(rid)
+            rel = client.release(rid, fetch=len(ids) <= 40 or (is_kw and i < 25)) or rel_for(rid)
             if i % 5 == 0 and len(ids) <= 40:
                 progress(0.02, f"Reading the base records {i + 1}/{len(ids)}")
             if rel:
@@ -391,12 +441,54 @@ def start_dig(uid: int, body: DigReq):
                          rng=random.Random(), exclude_keys=frozenset(keys), own_artists=frozenset(own_artists),
                          own_labels=frozenset(own_labels), new_only=body.new_only, vinyl_only=body.vinyl_only)
         out["base_count"] = len(rels)
+        if is_kw:
+            kw_mix(uid, body, client, rels, exclude, keys, own_artists, out)
         db.xmany("INSERT OR IGNORE INTO shown VALUES (?,?)", [(uid, r["id"]) for r in out["results"]])
         out["dig_id"] = db.x("INSERT INTO digs(user_id, params, results, created_at) VALUES (?,?,?,?)",
                              (uid, body.model_dump_json(), json.dumps(out), time.time()))
         return out
 
     return run_job(work)
+
+
+def kw_mix(uid, body, client, rels, exclude, keys, own_artists, out):
+    """Keyword dig: the matches themselves (most collected first) plus the deep-dive finds that also match."""
+    kw = body.base.split(":", 1)[1]
+    toks = kw_tokens(kw)
+    info = {h["id"]: h for h in keyword_hits(client, kw)}
+    chip = {"t": f"Matches “{kw}”", "k": "kw", "c": "kw", "name": kw}
+    seen = {r["id"] for r in out["results"]}
+    for r in out["results"]:
+        text = f"{r.get('title') or ''} {' '.join(t.get('title', '') for t in r.get('tracklist') or [])}".lower()
+        if r["id"] in info or (toks and any(t in text for t in toks)):
+            r["score"] = min(100, r["score"] + 25)
+            r["chips"] = [chip] + (r.get("chips") or [])[:2]
+    pops = [((info.get(r["id"]) or {}).get("have") or 0) + 2 * ((info.get(r["id"]) or {}).get("want") or 0) for r in rels]
+    top = max(pops, default=1) or 1
+    added = 0
+    for r, pop in zip(rels, pops):
+        if added >= 40 or r["id"] in exclude or r["id"] in seen:
+            continue
+        artist = ", ".join(engine._clean(a.get("name")) for a in r.get("artists") or [])
+        if body.skip_owned and engine.dedupe_key(artist, r.get("title")) in keys:
+            continue
+        if body.vinyl_only and "Vinyl" not in engine.rel_formats(r):
+            continue
+        s = engine.summarize(r) if r.get("tracklist") is not None else {
+            "id": r["id"], "title": r.get("title"), "artist": artist, "year": r.get("year"),
+            "label": engine._clean((r.get("labels") or [{}])[0].get("name")), "catno": (r.get("labels") or [{}])[0].get("catno"),
+            "thumb": r.get("thumb"), "cover": (info.get(r["id"]) or {}).get("cover"), "styles": r.get("styles") or [],
+            "genres": r.get("genres") or [], "format": ", ".join(sorted(engine.rel_formats(r))), "tracklist": None, "videos": None,
+            "artists": r.get("artists") or [], "labels": r.get("labels") or [], "lean": True,
+            "uri": f"https://www.discogs.com/release/{r['id']}"}
+        h = info.get(r["id"]) or {}
+        s.update(have=s.get("have") or h.get("have"), want=s.get("want") or h.get("want"),
+                 score=max(1, round(45 + 50 * math.log1p(pop) / math.log1p(top))), chips=[chip], reasons=[f"matches “{kw}”"],
+                 new_artist=bool(artist) and not any(engine._norm(a) in own_artists for a in artist.split(", ")))
+        out["results"].append(s)
+        seen.add(r["id"]); added += 1
+    out["results"].sort(key=lambda r: -r["score"])
+    out.setdefault("stats", {})["keyword_matches"] = added
 
 
 class Enrich(BaseModel):

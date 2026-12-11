@@ -216,10 +216,20 @@ $("#loadCrate").onclick = async () => {
 $$("#baseSeg button").forEach(b => b.onclick = async () => {
   $$("#baseSeg button").forEach(x => x.classList.toggle("on", x === b));
   $("#oneRow").classList.toggle("hidden", b.dataset.base !== "one");
+  $("#kwRow").classList.toggle("hidden", b.dataset.base !== "kw");
   if (b.dataset.base === "one") return $("#oneRec").focus();
+  if (b.dataset.base === "kw") return $("#kwInput").value ? kwFind() : $("#kwInput").focus();
   state.base = b.dataset.base; state.styleSel = {};
   await refreshBase();
 });
+async function kwFind() {
+  const kw = $("#kwInput").value.trim(); if (!kw) return;
+  state.base = `keyword:${kw}`; state.styleSel = {};
+  $("#baseCount").textContent = "searching…";
+  await refreshBase();
+}
+$("#kwGo").onclick = kwFind;
+$("#kwInput").onkeydown = e => { if (e.key === "Enter") kwFind(); };
 $("#oneRec").onchange = async () => {
   const m = $("#oneRec").value.match(/\[(\d+)\]$/);
   if (m) { state.base = `release:${m[1]}`; await refreshBase(); }
@@ -370,7 +380,7 @@ async function runDig() {
   $("#digEmpty").classList.add("hidden");
   const eb = effectiveBase();
   const base_label = eb.startsWith("release:") ? ($("#oneRec").value || "").replace(/ \[\d+\]$/, "") :
-    eb.startsWith("folder:") ? $("#folderOnly").selectedOptions[0]?.textContent : (eb.startsWith("artist:") || eb.startsWith("label:")) ? state.baseName : null;
+    eb.startsWith("folder:") ? $("#folderOnly").selectedOptions[0]?.textContent : eb.startsWith("keyword:") ? `“${eb.slice(8)}”` : (eb.startsWith("artist:") || eb.startsWith("label:")) ? state.baseName : null;
   const params = { crate: state.crate, base: eb, base_label, ...narrowParams(),
     skip_owned: $("#optOwned").checked, skip_seen: $("#optSeen").checked, new_only: $("#optNew").checked, vinyl_only: $("#optVinyl").checked,
     adventure: $("#adv").value / 100, depth: Number($("#depthSel").value) };
@@ -427,6 +437,7 @@ function baseLabel(p) {
   const crate = !p.crate || p.crate === "me" ? "your" : p.crate.startsWith("d:") ? `${p.crate.slice(2)}'s` :
     `${state.users.find(u => "u:" + u.id === p.crate)?.name || "a friend"}'s`;
   const b = p.base || p.seed || "collection";
+  if (b.startsWith("keyword:")) return `Discogs vinyl matching “${b.slice(8)}”`;
   if (b.startsWith("artist:") || b.startsWith("label:")) return `${state.baseName || "this " + b.split(":")[0]} (${b.split(":")[0]})`;
   const what = b === "want" ? "wantlist" : b === "both" ? "collection + wantlist" : b.startsWith("release:") ? "one record" :
     b.startsWith("folder:") ? "folder" : b === "found" ? "finds" : "collection";
@@ -462,7 +473,7 @@ function renderDig(out) {
   const p = out.profile || {}, params = out.params || {};
   const filtered = (params.leave_out_records || []).length || (params.leave_out_artists || []).length || (params.leave_out_labels || []).length || params.folder_only || params.folder_exclude || params.added_since || (params.keep || []).length || (params.drop || []).length || params.text || params.year_from || params.year_to || (params.format && params.format !== "Any");
   $("#basedOn").textContent = out.results?.length
-    ? `Based on ${filtered ? "" : "all "}${out.base_count ?? p.records} records in ${baseLabel(params)}${filtered ? " (narrowed)" : ""} · ${advWord((params.adventure ?? 0.4) * 100)}`
+    ? `Based on ${filtered ? "" : "all "}${out.base_count ?? p.records} records ${(params.base || "").startsWith("keyword:") ? "from" : "in"} ${baseLabel(params)}${filtered ? " (narrowed)" : ""} · ${advWord((params.adventure ?? 0.4) * 100)}`
     : "";
   $("#taste").classList.toggle("hidden", !out.results?.length);
   $("#tasteLine").textContent = `${p.records} records · ${(p.styles || []).slice(0, 3).map(s => s.name).join(", ")}`;
@@ -572,6 +583,7 @@ function rcardHTML(r, o = {}) {
   const ratio = r.have ? r.want / r.have : null;
   const chipTags = (r.chips || []).map(c => {
     if (typeof c === "string") c = { t: c, c: c.startsWith("On ") ? "on" : "via" };   // digs saved before v6
+    if (c.k === "kw") return `<span class="tag kw" title="Matches your keyword">${esc(c.t)}</span>`;
     return c.k ? `<a class="tag ${c.c || "via"} ent-l" data-ek="${c.k}" data-eid="${c.id || ""}" data-en="${esc(c.name || "")}" title="Open ${esc(c.name || "")}">${esc(c.t)}</a>`
                : `<span class="tag ${c.c || "via"}">${esc(c.t)}</span>`;
   }).join("");
@@ -1907,7 +1919,7 @@ async function digFromEntity(kind, id, name) {
   state.crate = "me"; $("#crateSel").value = "me";
   state.base = `${kind}:${id}`; state.baseName = name; state.styleSel = {};
   $$("#baseSeg button").forEach(x => x.classList.remove("on"));
-  $("#oneRow").classList.add("hidden");
+  $("#oneRow").classList.add("hidden"); $("#kwRow").classList.add("hidden");
   window.scrollTo({ top: 0, behavior: "smooth" });
   await refreshBase().catch(() => {});
   await runDig();
@@ -2254,7 +2266,7 @@ $("#homeBody").onclick = async e => {
     state.crate = k.startsWith("u:") ? k : "me"; $("#crateSel").value = state.crate;
     state.base = k === "want" ? "want" : "collection"; state.styleSel = {};
     $$("#baseSeg button").forEach(x => x.classList.toggle("on", x.dataset.base === state.base));
-    $("#oneRow").classList.add("hidden");
+    $("#oneRow").classList.add("hidden"); $("#kwRow").classList.add("hidden");
     if (k === "hole") setDisc(80); else if (k === "collection") setDisc(45);
     await refreshBase().catch(() => {});
     return runDig();

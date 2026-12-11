@@ -611,3 +611,21 @@ def test_soulseek(monkeypatch):
     c.post(f"/api/users/{uid}/digital", json={"release_id": fake_discogs.COLLECTION[1], "track_position": "A1", "track_title": "Nothing Like This", "track_artist": "Nobody"})
     out = wait(c.post(f"/api/users/{uid}/digital/slsk/auto", json={}).json())
     assert len(out["sent"]) == 1 and len(out["skipped"]) == 1 and out["skipped"][0]["why"] == "no confident match"
+
+
+def test_keyword_dig():
+    u = c.post("/api/users", json={"name": "KW", "token": "kw"}).json(); uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    label = next(iter(fake_discogs.LABELS.values()))
+    word = label.split()[0]
+    info = c.get(f"/api/users/{uid}/base", params={"base": f"keyword:{word}"}).json()
+    assert info["records"] and info["styles"], "keyword base lists matches with styles to narrow by"
+    out = wait(c.post(f"/api/users/{uid}/dig", json={"base": f"keyword:{word}", "skip_owned": True, "depth": 1}).json())
+    kw = [r for r in out["results"] if any(ch.get("k") == "kw" for ch in r.get("chips") or [])]
+    assert kw, "matches are in the results, tagged"
+    from app import db
+    owned = {r["release_id"] for r in db.q("SELECT release_id FROM items WHERE user_id=? AND kind='collection'", (uid,))}
+    assert not owned & {r["id"] for r in kw}, "owned records are skipped"
+    scores = [r["score"] for r in out["results"]]
+    assert scores == sorted(scores, reverse=True)
+    assert c.get(f"/api/users/{uid}/base", params={"base": "keyword:zzqqxx"}).status_code == 400

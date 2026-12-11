@@ -76,7 +76,11 @@
       <div class="panel">
         <h5>Base suggestions on</h5>
         <div class="seg" id="baseSeg">
-          <button data-base="collection" class="on">Collection</button><button data-base="want">Wantlist</button><button data-base="both">Both</button><button data-base="one">One record</button>
+          <button data-base="collection" class="on">Collection</button><button data-base="want">Wantlist</button><button data-base="both">Both</button><button data-base="one">One record</button><button data-base="kw">Keyword</button>
+        </div>
+        <div id="kwRow" class="hidden kwrow">
+          <div class="row"><input id="kwInput" placeholder="e.g. holiday, christmas, boogie, sunshine…"><button id="kwGo" class="ghost">Find</button></div>
+          <p class="hint">Searches Discogs vinyl for the word in titles, artists, labels and track names. Narrow the matches below (keep Disco, Funk…), then Dig: you get the best matches plus a deep dive through their labels and players.</p>
         </div>
         <div id="oneRow" class="hidden"><input id="oneRec" list="oneList" placeholder="Start typing a record…"><datalist id="oneList"></datalist></div>
       </div>
