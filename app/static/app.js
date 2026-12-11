@@ -1703,8 +1703,11 @@ const skLabel = s => ({ queued: "queued", downloading: `${Math.round(s.pct)}%`, 
 // ---- crates inside the Digital Crates (playlists)
 let dcrates = [], dcSel = null;
 async function loadCrates() { dcrates = await api(`/api/users/${state.uid}/dcrates`).catch(() => []); if (dcSel && !dcrates.some(c => c.id === dcSel)) dcSel = null; }
+const inCrate = d => !dcSel || d.crates?.includes(dcSel);
 function renderCrateBar() {
   const sel = dcrates.find(c => c.id === dcSel);
+  $("#digCsv").textContent = sel ? `Export “${sel.name}” CSV` : "Export CSV";
+  $("#digSlskAll").textContent = sel ? `⇣ Send “${sel.name}” to Soulseek` : "⇣ Send all to Soulseek";
   $("#dcBar").innerHTML = `<div class="dcchips"><button data-dc="" class="${dcSel ? "" : "on"}">Everything <small>${digitalItems.length}</small></button>
     ${dcrates.map(c => `<button data-dc="${c.id}" class="${c.id === dcSel ? "on" : ""}">${esc(c.name)} <small>${c.n}</small></button>`).join("")}
     <button data-dcnew class="ghost dcnew">＋ New crate</button></div>
@@ -1858,11 +1861,11 @@ $("#skBr").onchange = $("#skFree").onchange = () => sk.results.length && runSlsk
 $("#skClose").onclick = () => $("#slskModal").classList.add("hidden");
 $("#slskModal").onclick = e => { if (e.target.id === "slskModal") $("#slskModal").classList.add("hidden"); };
 $("#digSlskAll").onclick = async () => {
-  const n = digitalItems.filter(d => d.status === "want" && !d.slsk).length;
-  if (!n) { $("#slskReport").classList.remove("hidden"); $("#slskReport").innerHTML = "Everything in To get has already been sent to Soulseek."; return; }
+  const todo = digitalItems.filter(d => d.status === "want" && !d.slsk && inCrate(d)), n = todo.length;
+  if (!n) { $("#slskReport").classList.remove("hidden"); $("#slskReport").innerHTML = `Everything in To get${dcSel ? " in this crate" : ""} has already been sent to Soulseek.`; return; }
   if (!confirm(`Search Soulseek for ${n} item${n > 1 ? "s" : ""} and send the confident matches (best by your format settings) to slskd? Anything unclear is skipped for you to pick by hand.`)) return;
   try {
-    const r = await pollJob(await api(`/api/users/${state.uid}/digital/slsk/auto`, { method: "POST", body: {} }), $("#slskBar"));
+    const r = await pollJob(await api(`/api/users/${state.uid}/digital/slsk/auto`, { method: "POST", body: { item_ids: todo.map(d => d.item_id) } }), $("#slskBar"));
     $("#slskReport").classList.remove("hidden");
     $("#slskReport").innerHTML = `<b>Sent ${r.sent.length}</b>${r.skipped.length ? ` · skipped ${r.skipped.length} (pick these with ⇣ Soulseek)` : ""}
       ${r.skipped.length ? `<ul>${r.skipped.map(s => `<li>${esc(s.label)} — ${esc(s.why)}</li>`).join("")}</ul>` : ""}`;
@@ -1871,11 +1874,11 @@ $("#digSlskAll").onclick = async () => {
 };
 
 $("#digCsv").onclick = () => {
-  const rows = [["Artist", "Track", "Position", "Record", "Label", "Cat#", "Year", "Status", "Discogs"]].concat(digitalItems.map(d =>
+  const rows = [["Artist", "Track", "Position", "Record", "Label", "Cat#", "Year", "Status", "Discogs"]].concat(digitalItems.filter(inCrate).map(d =>
     [d.track_artist || d.artist, d.track_title || "(whole record)", d.track_position, d.title, d.label, d.catno, d.year, d.status, d.uri]));
   const csv = rows.map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\n");
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = "digital-crate.csv"; a.click();
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" })); a.download = `${(dcrates.find(c => c.id === dcSel)?.name || "digital-crates").replace(/[^\w -]+/g, "").trim() || "crate"}.csv`; a.click();
 };
 
 // ---------------------------------------------------------------- search
