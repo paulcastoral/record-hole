@@ -848,3 +848,71 @@ a.brand { text-decoration: none; color: var(--ink); }
 [data-theme="night"] .pp { box-shadow: 0 0 0 4px #4b4c50, 0 0 0 5px #1a1a1a, 0 0 18px #ff9b2f88, 0 4px 8px #000a !important; }
 [data-theme="night"] .seg { box-shadow: 0 0 0 1px #000; }
 [data-theme="night"] header .brand, [data-theme="night"] .brand { color: var(--ink); }
+
+/* key glyph */
+.keyi { vertical-align: -0.05em; margin-right: 3px; }
+
+/* pitch: settings on the left, a vertical Technics-style fader on the right */
+.pitch { grid-template-columns: 1fr auto !important; align-items: stretch; gap: 10px 16px !important; }
+.pleft { display: flex; flex-direction: column; gap: 10px; min-width: 0; justify-content: center; }
+.pleft .pbpm { align-self: flex-start; min-width: 150px; }
+.pitch .pbtns { flex-wrap: wrap; }
+.vfader { display: flex; flex-direction: column; align-items: center; gap: 6px; width: 104px; }
+.vfader #pPct { font-family: var(--mono); font-size: 15px; text-align: center; min-width: 0; width: 100%; }
+.seg.mini { display: flex; width: 100%; } .seg.mini button { flex: 1; padding: 2px 0 !important; font-size: 11px !important; min-width: 0; }
+.vbody { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.vfader .nudge { width: 30px; height: 22px; padding: 0 !important; font-size: 14px; line-height: 1; }
+.vtrack { position: relative; width: 70px; height: 150px; }
+.vtrack::before, .vtrack::after { content: ""; position: absolute; top: 12px; bottom: 12px; width: 12px;
+  background: repeating-linear-gradient(180deg, var(--muted) 0 1px, transparent 1px 9px); opacity: .7; }
+.vtrack::before { left: 4px; } .vtrack::after { right: 4px; }
+.vtrack input { position: absolute; left: 50%; top: 50%; width: 150px !important; height: 40px; margin: 0; transform: translate(-50%, -50%) rotate(90deg); z-index: 1; }
+.pslot #pMain .vtrack { height: 130px; } .pslot #pMain .vtrack input { width: 130px !important; }
+.pslot #pMain .vfader { width: 96px; }
+@media (max-width: 800px) { .pitch { grid-template-columns: 1fr auto !important; } }
+
+/* the original dark mockup's fader: ribbed metal cap with an amber center line, dark slot */
+:is([data-theme="space"], [data-theme="night"]) .vtrack { background: radial-gradient(#0000, #0000); }
+:is([data-theme="space"], [data-theme="night"]) #pFader::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: #0b0b0b; box-shadow: 0 1px 2px #000 inset, 0 0 0 1px #ffffff14; }
+:is([data-theme="space"], [data-theme="night"]) #pFader::-moz-range-track { height: 6px; background: #0b0b0b; }
+:is([data-theme="space"], [data-theme="night"]) #pFader::-webkit-slider-thumb { width: 24px; height: 38px; margin-top: -16px; border-radius: 4px;
+  background: linear-gradient(90deg, #0000 calc(50% - 1px), #ff9b2f calc(50% - 1px) calc(50% + 1px), #0000 calc(50% + 1px)),
+              repeating-linear-gradient(90deg, #0000 0 3px, #0000002e 3px 4px),
+              linear-gradient(180deg, #f4f4f2, #9d9d98 55%, #6c6c68);
+  box-shadow: 0 0 0 1px #2a2a28, 0 4px 8px #000a, 0 0 8px #ff9b2f55; }
+:is([data-theme="space"], [data-theme="night"]) #pFader::-moz-range-thumb { width: 24px; height: 38px; border-radius: 4px; border: 0;
+  background: linear-gradient(90deg, #0000 calc(50% - 1px), #ff9b2f calc(50% - 1px) calc(50% + 1px), #0000 calc(50% + 1px)),
+              repeating-linear-gradient(90deg, #0000 0 3px, #0000002e 3px 4px), linear-gradient(180deg, #f4f4f2, #9d9d98 55%, #6c6c68);
+  box-shadow: 0 0 0 1px #2a2a28, 0 4px 8px #000a; }
+:is([data-theme="space"], [data-theme="night"]) .vtrack::before, :is([data-theme="space"], [data-theme="night"]) .vtrack::after {
+  background: repeating-linear-gradient(180deg, #8c8c88 0 1px, transparent 1px 9px), linear-gradient(180deg, transparent calc(50% - 1px), #ff9b2f calc(50% - 1px) calc(50% + 1px), transparent calc(50% + 1px)); opacity: .85; }
+:is([data-theme="space"], [data-theme="night"]) .vfader #pPct { padding: 5px 4px; }
+:is([data-theme="space"], [data-theme="night"]) .keyed { color: #ffb35c; }
+
+/* real walnut for Night */
+[data-theme="night"] body { background: #3a2416 url("/static/walnut.jpg") 0 0 / 768px auto repeat fixed; }
+
+/* record pop-up as separate plates, like the mockups: cover · title · tracks · actions · player */
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec .sheetcard {
+  background: var(--bg); padding: 12px; border-radius: 20px;
+  box-shadow: 0 0 0 1px #00000066, 0 30px 60px -20px #000c, 0 1px 0 #ffffff30 inset;
+}
+[data-theme="night"] .sheet.rec .sheetcard { background: #3a2416 url("/static/walnut.jpg") 0 0 / 768px auto; }
+[data-theme="space"] .sheet.rec .sheetcard { background: linear-gradient(160deg, #f59a32, #e07c12); }
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec .rtop { gap: 12px; align-items: stretch; }
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec :is(.rinfo, .ractions, .pslot) {
+  background: var(--screw) 5px 5px / 10px 10px no-repeat, var(--screw) calc(100% - 5px) 5px / 10px 10px no-repeat,
+              var(--screw) 5px calc(100% - 5px) / 10px 10px no-repeat, var(--screw) calc(100% - 5px) calc(100% - 5px) / 10px 10px no-repeat,
+              var(--brushed);
+  border-radius: 12px; box-shadow: var(--metal-shadow); padding: 14px 18px;
+}
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec .rthumb {
+  box-shadow: 0 0 0 6px #141414, 0 0 0 14px #9d9d98, 0 0 0 15px #00000080, 0 8px 16px -4px #000a;
+  margin: 14px; flex: none;
+}
+[data-theme="night"] .sheet.rec .rthumb { box-shadow: 0 0 0 6px #111, 0 0 0 14px #48494c, 0 0 0 15px #000, 0 8px 16px -4px #000; }
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec .tracks { margin-top: 12px; padding: 10px; border-radius: 12px; }
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec .ractions { margin-top: 12px; padding: 12px 18px; }
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec .pslot { margin-top: 12px; padding: 14px 18px; border: 0; }
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec .pslot:empty { display: none; }
+:is([data-theme="space"], [data-theme="night"]) .sheet.rec #recClose { position: absolute; top: 22px; right: 26px; z-index: 2; }

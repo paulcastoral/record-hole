@@ -44,7 +44,7 @@ const thumbOr = (src, label, cls = "") => src ? `<img src="${esc(src)}" alt="" c
 // BPM/key badge. "~" = analyzed but not confirmed by a person yet. Click to open the BPM & KEY dialog.
 const keyed = (t, rid, compact) => {
   const attrs = rid ? ` data-meta-rid="${rid}" data-meta-pos="${esc(t.position)}" title="BPM & key: click to edit or analyze"` : "";
-  if (!t.bpm && !t.key) return `<span class="keyed no meta-l"${attrs}>${compact ? "◌ key" : "◌ Not keyed"}</span>`;
+  if (!t.bpm && !t.key) return `<span class="keyed no meta-l"${attrs}>${KEYI}${compact ? "key" : "Not keyed"}</span>`;
   const un = (t.bpm && t.bpm_ok === false) || (t.key && t.key_ok === false);
   return `<span class="keyed meta-l ${un ? "un" : ""}"${attrs}>${un ? "~" : ""}${[t.bpm, fmtKey(t.key)].filter(Boolean).map(esc).join(" · ")}</span>`;
 };
@@ -597,7 +597,7 @@ function rcardHTML(r, o = {}) {
     ${o.sheet && r.tracklist === undefined ? `<div class="tracks"><p class="muted">Loading tracks…</p></div>` : tracksHTML(o.sheet ? { ...r, _allTracks: true, lean: false } : r)}
     <div class="ractions">
       <button class="digfrom" data-act="digfrom">⛏ Dig from this</button>
-      <button class="icon" data-act="play" title="Play all tracks">▶</button>
+      ${o.sheet ? "" : `<button class="icon" data-act="play" title="Play all tracks">▶</button>`}
       ${o.owned ? `<span class="ownpill" title="In your collection">✓ In your collection</span>` : `<button class="icon ${loved ? "loved" : ""}" data-act="love" title="Discogs wantlist: ${o.kind === "want" ? "remove or re-add" : "pick a pressing"}">${loved ? "♥" : "♡"}</button>`}
       <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Digital crate (local, not Discogs)">${USB}</button>
       <button class="icon" data-act="set" title="Add to a set">＋</button>
@@ -1964,6 +1964,7 @@ async function metaChanged() {
 }
 
 // ---------------------------------------------------------------- settings
+const KEYI = `<svg class="keyi" viewBox="0 0 24 12" width="1.5em" height=".75em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="3.6"/><path d="M8.6 6H22M18 6v3.6M21.4 6v2.6"/></svg>`;
 const USB = `<svg class="usbi" viewBox="0 0 24 24" width="1.05em" height="1.05em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v14"/><path d="M9.6 6 12 3.5 14.4 6"/><path d="M12 13.5 7 10.5V8.6"/><circle cx="7" cy="7.4" r="1.3" fill="currentColor"/><path d="M12 15.5l5-3v-2.3"/><rect x="15.8" y="7.8" width="2.4" height="2.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19.2" r="2" fill="currentColor" stroke="none"/></svg>`;
 // ---- cover close-up: every photo Discogs has for the release
 const art = { imgs: [], i: 0, id: null };
