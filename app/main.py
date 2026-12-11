@@ -950,13 +950,63 @@ def digital_list(uid: int):
         mem.setdefault(m["item_id"], []).append(m["crate_id"])
     return [{**json.loads(r["summary"] or "{}"), "id": r["release_id"], "item_id": r["id"], "crates": mem.get(r["id"], []),
              "track_position": r["track_position"], "track_title": r["track_title"],
-             "track_artist": r["track_artist"], "status": r["status"], "saved_at": r["created_at"],
+             "track_artist": r["track_artist"], "status": r["status"], "saved_at": r["created_at"], "whole": bool(r["whole"]),
              "slsk": {"user": r["slsk_user"], "name": r["slsk_name"], "state": r["slsk_state"],
                       "pct": float(r["slsk_pct"] or 0)} if r["slsk_user"] else None} for r in rows]
 
 
+def break_out(uid, release_id, status="want", crates=()):
+    """A whole record becomes one row per track (marked 'whole' so the record still shows as saved).
+    Returns how many tracks were added; 0 if the tracklist isn't known."""
+    summ = card(release_id)
+    tracks = [t for t in summ.get("tracklist") or [] if t.get("position") and t.get("title")]
+    if not tracks:
+        return 0
+    lean = {k: v for k, v in summ.items() if k != "tracklist"}
+    now = time.time()
+    for n, t in enumerate(tracks):
+        db.x("INSERT OR IGNORE INTO digital(user_id, release_id, track_position, track_title, track_artist, status, "
+             "created_at, summary, whole) VALUES (?,?,?,?,?,?,?,?,1)",
+             (uid, release_id, t["position"], t["title"], t.get("artist") or summ.get("artist") or "", status,
+              now - n * 0.001, json.dumps(lean)))
+        if crates:
+            iid = db.q1("SELECT id FROM digital WHERE user_id=? AND release_id=? AND track_position=?", (uid, release_id, t["position"]))["id"]
+            db.xmany("INSERT OR IGNORE INTO dcrate_items VALUES (?,?,?)", [(c, iid, now) for c in crates])
+    return len(tracks)
+
+
+@app.post("/api/users/{uid}/digital/{item_id}/split")
+def digital_split(uid: int, item_id: int):
+    """Break an older whole-record row out into its tracks (keeps status and crates)."""
+    r = db.q1("SELECT * FROM digital WHERE user_id=? AND id=?", (uid, item_id))
+    if not r:
+        raise HTTPException(404, "Not in your Digital Crates")
+    if r["track_position"]:
+        return {"ok": True, "tracks": 0, "keys": digital_keys(uid)}
+    crates = [x["crate_id"] for x in db.q("SELECT crate_id FROM dcrate_items WHERE item_id=?", (item_id,))]
+    n = break_out(uid, r["release_id"], r["status"], crates)
+    if not n:
+        raise HTTPException(400, "Discogs doesn't list the tracks for this record.")
+    db.x("DELETE FROM dcrate_items WHERE item_id=?", (item_id,))
+    db.x("DELETE FROM digital WHERE id=?", (item_id,))
+    return {"ok": True, "tracks": n, "keys": digital_keys(uid)}
+
+
+@app.post("/api/users/{uid}/digital/split-all")
+def digital_split_all(uid: int):
+    done = 0
+    for r in db.q("SELECT id FROM digital WHERE user_id=? AND (track_position IS NULL OR track_position='')", (uid,)):
+        try:
+            digital_split(uid, r["id"]); done += 1
+        except HTTPException:
+            pass
+    return {"ok": True, "records": done, "keys": digital_keys(uid)}
+
+
 @app.post("/api/users/{uid}/digital")
 def digital_add(uid: int, body: DigitalItem):
+    if not body.track_position and break_out(uid, body.release_id):
+        return {"ok": True, "keys": digital_keys(uid)}
     summ = card(body.release_id)
     summ.pop("tracklist", None)
     db.x("INSERT OR IGNORE INTO digital(user_id, release_id, track_position, track_title, track_artist, status, "
@@ -1024,9 +1074,15 @@ def dcrates_items(uid: int, cid: int, body: CrateItems):
 
 
 @app.delete("/api/users/{uid}/digital/{item_id}")
-def digital_remove(uid: int, item_id: int):
-    db.x("DELETE FROM dcrate_items WHERE item_id=?", (item_id,))
-    db.x("DELETE FROM digital WHERE user_id=? AND id=?", (uid, item_id))
+def digital_remove(uid: int, item_id: int, record: int = 0):
+    """record=1 (the record's USB button): remove every track that came in with the whole record."""
+    r = db.q1("SELECT * FROM digital WHERE user_id=? AND id=?", (uid, item_id))
+    ids = [item_id]
+    if r and record and r["whole"]:
+        ids = [x["id"] for x in db.q("SELECT id FROM digital WHERE user_id=? AND release_id=? AND whole=1", (uid, r["release_id"]))]
+    for i in ids:
+        db.x("DELETE FROM dcrate_items WHERE item_id=?", (i,))
+        db.x("DELETE FROM digital WHERE user_id=? AND id=?", (uid, i))
     return {"ok": True, "keys": digital_keys(uid)}
 
 
@@ -1215,8 +1271,12 @@ def slsk_auto(uid: int, body: SlskAuto):
 @app.get("/api/users/{uid}/digital/keys")
 def digital_keys(uid: int):
     """'<release_id>:<track_position>' for everything saved, so the UI can show filled icons."""
-    return {f'{r["release_id"]}:{r["track_position"]}': r["id"]
-            for r in db.q("SELECT id, release_id, track_position FROM digital WHERE user_id=?", (uid,))}
+    keys = {}
+    for r in db.q("SELECT id, release_id, track_position, whole FROM digital WHERE user_id=?", (uid,)):
+        keys[f'{r["release_id"]}:{r["track_position"]}'] = r["id"]
+        if r["whole"]:
+            keys.setdefault(f'{r["release_id"]}:', r["id"])     # the record itself counts as saved
+    return keys
 
 
 # ---------------------------------------------------------------- release + previews

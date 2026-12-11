@@ -192,7 +192,7 @@ def test_v3_pressings_digital_tracks():
     assert f"{rid}:B1" in r2["keys"] and f"{rid}:" in r2["keys"]
     assert fake_discogs.calls["n"] == before
     dl = c.get(f"/api/users/{uid}/digital").json()
-    assert len(dl) == 2 and {d["track_title"] for d in dl} == {"Dub", ""}
+    assert len(dl) == 2 and {d["track_title"] for d in dl} == {"Dub", "Original Mix"}, "a whole record breaks out into its tracks"
     c.post(f"/api/users/{uid}/digital/{dl[0]['item_id']}/status", json={"status": "bought"})
     assert any(d["status"] == "bought" for d in c.get(f"/api/users/{uid}/digital").json())
     c.delete(f"/api/users/{uid}/digital/{dl[0]['item_id']}")
@@ -674,3 +674,25 @@ def test_digital_crates():
     assert [(r["name"], r["n"]) for r in c.get(f"/api/users/{uid}/dcrates").json()] == [("Opening", 1)]
     assert len(c.get(f"/api/users/{uid}/digital").json()) == 2, "deleting a crate keeps the tracks"
     assert c.post(f"/api/users/999/dcrates/{warm}/items", json={"item_ids": [1]}).status_code == 404
+
+
+def test_digital_whole_record_breaks_out():
+    from app import db
+    u = c.post("/api/users", json={"name": "WR", "token": "wr"}).json(); uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    rid = fake_discogs.COLLECTION[2]
+    n = len(c.get(f"/api/users/{uid}/release/{rid}").json()["tracklist"])
+    keys = c.post(f"/api/users/{uid}/digital", json={"release_id": rid}).json()["keys"]
+    rows = c.get(f"/api/users/{uid}/digital").json()
+    assert len(rows) == n and all(r["track_position"] and r["whole"] for r in rows)
+    assert f"{rid}:" in keys, "the record still shows as saved"
+    c.delete(f"/api/users/{uid}/digital/{keys[f'{rid}:']}", params={"record": 1})
+    assert c.get(f"/api/users/{uid}/digital").json() == []
+    # an older whole-record row breaks out on request, keeping its crate
+    db.x("INSERT INTO digital(user_id, release_id, track_position, status, created_at, summary) VALUES (?,?,?,?,?,?)", (uid, rid, "", "bought", 1.0, "{}"))
+    old = c.get(f"/api/users/{uid}/digital").json()[0]
+    cid = c.post(f"/api/users/{uid}/dcrates", json={"name": "Keep"}).json()["id"]
+    c.post(f"/api/users/{uid}/dcrates/{cid}/items", json={"item_ids": [old["item_id"]]})
+    assert c.post(f"/api/users/{uid}/digital/split-all").json()["records"] == 1
+    rows = c.get(f"/api/users/{uid}/digital").json()
+    assert len(rows) == n and all(r["status"] == "bought" and r["crates"] == [cid] for r in rows)

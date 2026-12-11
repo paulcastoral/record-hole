@@ -94,6 +94,8 @@ def conn():
                 if col not in tm:
                     _conn.execute(f"ALTER TABLE track_meta ADD COLUMN {col} {typ}")
             dg = {r[1] for r in _conn.execute("PRAGMA table_info(digital)")}
+            if "whole" not in dg:
+                _conn.execute("ALTER TABLE digital ADD COLUMN whole INTEGER DEFAULT 0")
             for col in ("slsk_user", "slsk_file", "slsk_name", "slsk_size", "slsk_state", "slsk_pct", "slsk_at"):
                 if col not in dg:
                     _conn.execute(f"ALTER TABLE digital ADD COLUMN {col} TEXT")

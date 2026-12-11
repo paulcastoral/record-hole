@@ -1026,3 +1026,4 @@ body.docked #player:not(.audioonly) ~ .vidtab { bottom: 233px; }
 .drow { grid-template-columns: auto 46px 1fr auto auto; }
 @media (max-width: 760px) { .drow { grid-template-columns: auto 46px 1fr; } }
 .drow .dcadd { min-width: 0 !important; width: 40px; height: 32px; padding: 0 !important; font-weight: 700; font-size: 13px; letter-spacing: .02em; }
+.dcwhole { display: flex; gap: 10px; align-items: center; margin: -4px 0 12px; }

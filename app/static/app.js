@@ -571,7 +571,7 @@ async function fillRecord(r) {
 
 async function toggleDigital(r, pos = "", title = "", artist = "") {
   const key = `${r.id}:${pos}`;
-  if (state.digital[key]) state.digital = (await api(`/api/users/${state.uid}/digital/${state.digital[key]}`, { method: "DELETE" })).keys;
+  if (state.digital[key]) state.digital = (await api(`/api/users/${state.uid}/digital/${state.digital[key]}${pos ? "" : "?record=1"}`, { method: "DELETE" })).keys;
   else state.digital = (await api(`/api/users/${state.uid}/digital`, { method: "POST",
     body: { release_id: r.id, track_position: pos, track_title: title, track_artist: artist } })).keys;
 }
@@ -1719,6 +1719,12 @@ async function newCrate(addItem) {
   if (addItem) await api(`/api/users/${state.uid}/dcrates/${c.id}/items`, { method: "POST", body: { item_ids: [addItem] } });
   return c;
 }
+$("#dcWhole").onclick = async e => {
+  if (!e.target.closest("#dcSplitAll")) return;
+  e.target.textContent = "Breaking out…";
+  state.digital = (await api(`/api/users/${state.uid}/digital/split-all`, { method: "POST" })).keys;
+  loadDigital(false);
+};
 $("#dcBar").onclick = async e => {
   const b = e.target.closest("button"); if (!b) return;
   if (b.hasAttribute("data-dc")) { dcSel = Number(b.dataset.dc) || null; return renderDigital(); }
@@ -1749,6 +1755,9 @@ function crateMenu(anchor, d) {
 }
 function renderDigital() {
   renderCrateBar();
+  const wholes = digitalItems.filter(d => !d.track_position).length;
+  $("#dcWhole").innerHTML = wholes ? `${wholes} whole record${wholes > 1 ? "s" : ""} from before. <button class="ghost sm" id="dcSplitAll">Break ${wholes > 1 ? "them all" : "it"} out into tracks</button>` : "";
+  $("#dcWhole").classList.toggle("hidden", !wholes);
   const f = $("#digFilter").value.toLowerCase();
   const list = digitalItems.filter(d => (digSt === "all" || d.status === digSt) && (!dcSel || d.crates?.includes(dcSel)) &&
     (!f || [d.artist, d.title, d.track_title, d.track_artist, d.label].join(" ").toLowerCase().includes(f)));
@@ -1765,7 +1774,7 @@ function renderDigital() {
         <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div>
         ${d.slsk ? `<div class="sk-pill ${d.slsk.state}" title="${esc(d.slsk.name)} from ${esc(d.slsk.user)}">⇣ ${skLabel(d.slsk)} · ${esc(d.slsk.user)} · ${esc(d.slsk.name)}</div>` : ""}</div>
       <div class="stores">${state.slsk?.configured ? `<button class="slsk" data-a="slsk" title="Search Soulseek and send to slskd">⇣ Soulseek</button>` : ""}${d.track_title ? `<a class="pullfile" href="/api/users/${state.uid}/digital/${d.item_id}/audio" download title="Low bit rate: the YouTube audio the player scrubs and pitches. Fine for previewing, not for playing out. The first time takes a few seconds.">⇣ LBR File</a>` : ""}${stores(q).map(([n, u]) => `<a href="${u}" target="_blank">${n}</a>`).join("")}</div>
-      <div class="acts"><button data-a="play" title="Play">▶</button>
+      <div class="acts">${d.track_position ? "" : `<button data-a="split" class="ghost" title="Make one row per track">Break out</button>`}<button data-a="play" title="Play">▶</button>
         <button data-a="got" title="${d.status === "bought" ? "Move back to To get" : "Got it"}">${d.status === "bought" ? "↺" : "✓"}</button>
         <button data-a="rm" title="Remove">✕</button></div></div>`;
   }).join("") : `<p class="empty">${digSt === "bought" ? "Nothing marked as got yet." : "Empty. Tap the USB button on a record or a single track to save it here."}</p>`;
@@ -1777,6 +1786,7 @@ $("#digitalList").onclick = async e => {
   const d = digitalItems.find(x => x.item_id === Number(b.closest(".drow").dataset.item));
   if (b.dataset.a === "rm") { state.digital = (await api(`/api/users/${state.uid}/digital/${d.item_id}`, { method: "DELETE" })).keys; return loadDigital(); }
   if (b.dataset.a === "slsk") return openSlsk(d);
+  if (b.dataset.a === "split") { b.textContent = "…"; try { state.digital = (await api(`/api/users/${state.uid}/digital/${d.item_id}/split`, { method: "POST" })).keys; } catch (err) { alert(err.message); } return loadDigital(false); }
   if (b.dataset.a === "crate") { e.stopPropagation(); return crateMenu(b, d); }
   if (b.dataset.a === "got") { await api(`/api/users/${state.uid}/digital/${d.item_id}/status`, { method: "POST", body: { status: d.status === "bought" ? "want" : "bought" } }); return loadDigital(); }
   if (b.dataset.a === "play") {
