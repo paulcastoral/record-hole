@@ -1714,7 +1714,7 @@ function renderDigital() {
         <span>${esc(who)}${d.track_position ? ` — from ${esc(d.title)}` : ""}</span>
         <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div>
         ${d.slsk ? `<div class="sk-pill ${d.slsk.state}" title="${esc(d.slsk.name)} from ${esc(d.slsk.user)}">⇣ ${skLabel(d.slsk)} · ${esc(d.slsk.user)} · ${esc(d.slsk.name)}</div>` : ""}</div>
-      <div class="stores">${state.slsk?.configured ? `<button class="slsk" data-a="slsk" title="Search Soulseek and send to slskd">⇣ Soulseek</button>` : ""}${d.track_title ? `<a class="pullfile" href="/api/users/${state.uid}/digital/${d.item_id}/audio" download title="Save the full track as an audio file (the copy the player scrubs and pitches). The first time takes a few seconds.">⇣ File</a>` : ""}${stores(q).map(([n, u]) => `<a href="${u}" target="_blank">${n}</a>`).join("")}</div>
+      <div class="stores">${state.slsk?.configured ? `<button class="slsk" data-a="slsk" title="Search Soulseek and send to slskd">⇣ Soulseek</button>` : ""}${d.track_title ? `<a class="pullfile" href="/api/users/${state.uid}/digital/${d.item_id}/audio" download title="Low bit rate: the YouTube audio the player scrubs and pitches. Fine for previewing, not for playing out. The first time takes a few seconds.">⇣ LBR File</a>` : ""}${stores(q).map(([n, u]) => `<a href="${u}" target="_blank">${n}</a>`).join("")}</div>
       <div class="acts"><button data-a="play" title="Play">▶</button>
         <button data-a="got" title="${d.status === "bought" ? "Move back to To get" : "Got it"}">${d.status === "bought" ? "↺" : "✓"}</button>
         <button data-a="rm" title="Remove">✕</button></div></div>`;
