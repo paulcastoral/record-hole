@@ -761,14 +761,25 @@ a.brand { text-decoration: none; color: var(--ink); }
   --lit-face: radial-gradient(ellipse at 50% 28%, #ffd6a0, #ffa040 55%, #e2770e);
   --lit-ring: inset 0 1px 0 #ffffff55, inset 0 -2px 4px #9a430099, 0 0 0 1.5px #3a1a02, 0 0 0 4px var(--bezel), 0 0 0 5px var(--bezel-edge), 0 0 22px #ff9b2f99, 0 8px 12px -3px #000b;
 }
-:is([data-theme="space"], [data-theme="night"]) :is(button, #rh) { border: 0; border-radius: 10px; background: var(--key-face); color: var(--key-ink); box-shadow: var(--key-ring); text-shadow: 0 1px 0 #0008; transition: filter .12s, transform .06s; }
+:is([data-theme="space"], [data-theme="night"]) { --key-flat: inset 0 1px 0 #ffffff1a, inset 0 -1px 2px #0006, 0 0 0 1px #000000b0, 0 2px 4px -1px #0007;
+  --lit-flat: inset 0 1px 0 #ffffff66, inset 0 -1px 3px #9a430077, 0 0 0 1px #6b3304, 0 0 12px #ff9b2f77; }
+/* everyday buttons: flat keys with a crisp edge */
+:is([data-theme="space"], [data-theme="night"]) :is(button, #rh) { border: 0; border-radius: 7px; background: var(--key-face); color: var(--key-ink); box-shadow: var(--key-flat); text-shadow: 0 1px 0 #0008; transition: filter .12s, transform .06s; }
 :is([data-theme="space"], [data-theme="night"]) :is(button, #rh):hover { filter: brightness(1.12); }
 :is([data-theme="space"], [data-theme="night"]) :is(button, #rh):active { transform: translateY(1px); }
-:is([data-theme="space"], [data-theme="night"]) :is(.trk button, .nudge, button.sm, .seg.mini button, #rh) { box-shadow: var(--key-ring-sm); }
-:is([data-theme="space"], [data-theme="night"]) :is(button.on, button.loved, .ppre.on, #pMT.on, .seg button.on, button.big, #rh) {
-  background: var(--lit-face); color: #2a1503; text-shadow: 0 1px 0 #ffffff55; box-shadow: var(--lit-ring);
-}
-:is([data-theme="space"], [data-theme="night"]) :is(.trk button.on, .seg.mini button.on, #rh) { box-shadow: inset 0 1px 0 #ffffff55, 0 0 0 1px #3a1a02, 0 0 0 3px var(--bezel), 0 0 0 4px var(--bezel-edge), 0 0 14px #ff9b2f99; }
+:is([data-theme="space"], [data-theme="night"]) :is(button.on, button.loved, #rh) { background: var(--lit-face); color: #2a1503; text-shadow: 0 1px 0 #ffffff55; box-shadow: var(--lit-flat); }
+/* hardware keys with the metal bezel: only the player, the record's main actions and the Dig button */
+:is([data-theme="space"], [data-theme="night"]) :is(.pctl button, .sheet.rec .ractions button, .prow2 button, .hfader .nudge, #digBtn, button.big, #rh) { border-radius: 10px; box-shadow: var(--key-ring); }
+:is([data-theme="space"], [data-theme="night"]) :is(.pctl button.on, .sheet.rec .ractions button.on, .sheet.rec .ractions button.loved, .prow2 button.on, #digBtn, button.big, #rh) { background: var(--lit-face); color: #2a1503; box-shadow: var(--lit-ring); }
+:is([data-theme="space"], [data-theme="night"]) :is(.trk button, #rh) { box-shadow: none; background: transparent; color: #d9c7ae; border-radius: 6px; }
+:is([data-theme="space"], [data-theme="night"]) :is(.trk button:hover, #rh) { background: #ffffff14; }
+:is([data-theme="space"], [data-theme="night"]) :is(.trk button.on, #rh) { background: transparent; color: #ffb35c; text-shadow: 0 0 8px #ff9b2fcc; box-shadow: none; }
+/* style chips and other small toggles: quiet pills */
+:is([data-theme="space"], [data-theme="night"]) :is(.tri button, .stylebar button, #rh) { border-radius: 6px; box-shadow: inset 0 0 0 1px #ffffff1c, 0 1px 2px #0006; padding: 4px 9px; }
+:is([data-theme="space"], [data-theme="night"]) :is(.tri button small, #rh) { color: #9aa3b4; opacity: 1; margin-left: 4px; }
+:is([data-theme="space"], [data-theme="night"]) :is(.tri button.keep, .stylebar button.on, #rh) { background: var(--lit-face); color: #2a1503; box-shadow: var(--lit-flat); }
+:is([data-theme="space"], [data-theme="night"]) :is(.tri button.keep small, #rh) { color: #6b3a10; }
+:is([data-theme="space"], [data-theme="night"]) :is(.tri button.drop, #rh) { background: #3a1712; color: #ffb3a0; text-decoration: line-through; box-shadow: inset 0 0 0 1px #ff8a6a55; }
 :is([data-theme="space"], [data-theme="night"]) :is(button.digfrom, #rh) { background: var(--key-face); color: #ffb35c; text-shadow: 0 0 10px #ff9b2fcc, 0 0 2px #ff9b2f; font-weight: 700; letter-spacing: .2px; }
 :is([data-theme="space"], [data-theme="night"]) :is(#pPrev, #pNext, #rh) { width: 46px; height: 46px; padding: 0; border-radius: 50%; font-size: 15px; }
 :is([data-theme="space"], [data-theme="night"]) :is(.pp, #rh) { width: 58px !important; height: 58px !important; padding: 0 !important; flex: none; border-radius: 50%; font-size: 20px; background: radial-gradient(circle at 42% 32%, #ffe0b4, #ffa647 45%, #e57a10 80%); color: #2a1503;
@@ -997,3 +1008,7 @@ body:not(.docked) .vidtab { bottom: 112px; }
 body:not(.docked) #player:not(.audioonly) ~ .vidtab { bottom: 329px; }
 body.docked #player:not(.audioonly) ~ .vidtab { bottom: 233px; }
 .kwmode { margin-top: 10px; display: flex; } .kwmode button { flex: 1; }
+
+/* store links + file pull in the digital crate */
+:is([data-theme="space"], [data-theme="night"]) .stores a { border-radius: 6px; padding: 3px 9px; border: 1px solid #ffffff22; background: #00000033; color: var(--ink); }
+.stores a.pullfile { color: var(--accent2); border-color: var(--accent); }

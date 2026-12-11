@@ -1025,6 +1025,34 @@ def _digital_item(uid, item_id):
     return r, artist, title
 
 
+@app.get("/api/users/{uid}/digital/{item_id}/audio")
+def digital_audio(uid: int, item_id: int):
+    """The track's full audio as a file (the same copy the player uses to scrub and pitch), named Artist - Title."""
+    from fastapi.responses import FileResponse
+    from . import youtube
+    r, artist, title = _digital_item(uid, item_id)
+    vid = None
+    rel = rel_for(r["release_id"])
+    if rel and r["track_title"]:
+        s = engine.summarize(rel)
+        t = next((t for t in s.get("tracklist") or [] if (t.get("position") == r["track_position"]) or
+                  engine._norm(t.get("title")) == engine._norm(r["track_title"])), None)
+        m = re.search(r"(?:v=|youtu\.be/)([\w-]{11})", (t or {}).get("video") or "")
+        vid = m.group(1) if m else None
+    if not vid:
+        hit = youtube.best_match(artist, title)
+        vid = (hit or {}).get("id")
+    if not vid:
+        raise HTTPException(404, "Couldn't find this track on YouTube.")
+    try:
+        path = youtube.ensure_audio(vid)
+    except Exception as e:
+        raise HTTPException(502, f"Couldn't get the audio: {str(e)[:120]}")
+    ext = os.path.splitext(path)[1] or ".m4a"
+    name = re.sub(r'[\\/:*?"<>|]+', "", f"{artist} - {title}").strip()[:120] or vid
+    return FileResponse(path, media_type="audio/mp4" if ext == ".m4a" else "application/octet-stream", filename=name + ext)
+
+
 class SlskSearch(BaseModel):
     query: str | None = None
     formats: list[str] | None = None
