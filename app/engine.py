@@ -121,6 +121,8 @@ def summarize(rel):
         "catno": labels[0].get("catno"),
         "thumb": (imgs[0].get("uri150") if imgs else None) or rel.get("thumb"),
         "cover": imgs[0].get("uri") if imgs else None,
+        "images": [{"uri": i.get("uri"), "thumb": i.get("uri150"), "type": i.get("type"), "w": i.get("width"), "h": i.get("height")}
+                   for i in imgs if i.get("uri")][:24],
         "styles": rel.get("styles") or [],
         "genres": rel.get("genres") or [],
         "format": ", ".join(filter(None, [f.get("name") for f in fmts] +

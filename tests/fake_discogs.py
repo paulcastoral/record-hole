@@ -5,6 +5,23 @@ import random
 import re
 
 import httpx
+import os
+import urllib.parse
+
+
+def _demo_images(rid):
+    """Screenshot demos only (FAKE_IMAGES=1): front, back and label photos as inline SVGs."""
+    if not os.environ.get("FAKE_IMAGES"):
+        return []
+    out = []
+    for n, (kind, bg, fg) in enumerate((("primary", "#2d4b8f", "#f2c84b"), ("secondary", "#e8d9b0", "#2b2a28"), ("secondary", "#d64b2a", "#fff"))):
+        label = ["FRONT", "BACK", "LABEL"][n]
+        svg = (f"<svg xmlns='http://www.w3.org/2000/svg' width='600' height='600'><rect width='600' height='600' fill='{bg}'/>"
+               f"<circle cx='300' cy='300' r='{230 if n != 1 else 0}' fill='#111'/><circle cx='300' cy='300' r='80' fill='{fg}'/>"
+               f"<text x='300' y='{560 if n != 1 else 300}' font-size='44' font-family='sans-serif' text-anchor='middle' fill='{fg if n != 0 else '#fff'}'>{label} {rid}</text></svg>")
+        uri = "data:image/svg+xml," + urllib.parse.quote(svg)
+        out.append({"type": kind, "uri": uri, "uri150": uri, "width": 600, "height": 600})
+    return out
 
 rng = random.Random(7)
 LABELS = {1: "Strictly Rhythm", 2: "Nervous Records", 3: "Prescription", 4: "Trax Records", 5: "Wax Trax!"}
@@ -41,7 +58,7 @@ for label_id in LABELS:
             "master_id": rid, "country": "US",
             "tracklist": [{"position": "A1", "title": "Original Mix", "duration": "6:40", "type_": "track"},
                           {"position": "B1", "title": "Dub", "duration": "7:10", "type_": "track"}],
-            "images": [], "uri": f"https://www.discogs.com/release/{rid}", "lowest_price": 12.5,
+            "images": _demo_images(rid), "uri": f"https://www.discogs.com/release/{rid}", "lowest_price": 12.5,
         }
 
 OTHER = [i for i in RELEASES if RELEASES[i]["labels"][0]["id"] in (4, 2)][::2]

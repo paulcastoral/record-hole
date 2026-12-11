@@ -577,10 +577,10 @@ function rcardHTML(r, o = {}) {
   const styleTags = (r.styles || []).slice(0, 3).map(s => `<a class="tag style-l" data-style="${esc(s)}" title="Show only ${esc(s)} in these results">${esc(s)}</a>`).join("");
   return `<div class="rcard ${o.sheet ? "sheetcard" : ""}" data-id="${r.id}">${o.sheet ? `<button id="recClose" class="ghost sm closex">✕</button>` : ""}
     <div class="rtop">
-      <div class="rthumb ${r.cover || r.thumb ? "" : "ini"} ent-l" data-ek="label" data-eid="${mainLabel(r)?.id || ""}" data-en="${esc(mainLabel(r)?.name || "")}" title="${mainLabel(r) ? "Open " + esc(mainLabel(r).name) : ""}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}${r.score != null ? `<span class="badge">${r.score}</span>` : ""}</div>
+      <div class="rthumb ${r.cover || r.thumb ? "" : "ini"}" data-art="${r.id}" title="${r.cover || r.thumb ? "Close up · all photos" : ""}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}${r.score != null ? `<span class="badge">${r.score}</span>` : ""}</div>
       <div class="rinfo">
         <div class="artist">${artistLinks(r)}</div>
-        <h4>${esc(r.title)}</h4>
+        <h4${o.sheet ? "" : ` class="rtitle" data-act="open" title="Open this record"`}>${esc(r.title)}</h4>
         <div class="meta">${[esc(r.year || ""), labelLink(r), esc(r.catno || "")].filter(Boolean).join(" · ")}</div>
         <div class="tags">${r.new_artist ? `<span class="tag new">NEW ARTIST</span>` : ""}${chipTags}${styleTags}</div>
         <div class="hw">
@@ -617,6 +617,7 @@ function wireCards(container, list) {
     const r = list().find(x => x.id === id);
     const act = btn.dataset.act;
     const isR = cardEl.classList.contains("rcard");
+    if (act === "open") return openRecord(r, state.collCache?.some(x => x.id === r.id) ? "collection" : state.wants.has(r.id) ? "want" : "search");
     try {
       if (act === "dtrack") {
         e.stopPropagation();
@@ -1964,6 +1965,46 @@ async function metaChanged() {
 
 // ---------------------------------------------------------------- settings
 const USB = `<svg class="usbi" viewBox="0 0 24 24" width="1.05em" height="1.05em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v14"/><path d="M9.6 6 12 3.5 14.4 6"/><path d="M12 13.5 7 10.5V8.6"/><circle cx="7" cy="7.4" r="1.3" fill="currentColor"/><path d="M12 15.5l5-3v-2.3"/><rect x="15.8" y="7.8" width="2.4" height="2.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19.2" r="2" fill="currentColor" stroke="none"/></svg>`;
+// ---- cover close-up: every photo Discogs has for the release
+const art = { imgs: [], i: 0, id: null };
+async function openArt(id, fallback) {
+  art.id = id; art.i = 0;
+  art.imgs = fallback ? [{ uri: fallback }] : [];
+  $("#artModal").classList.remove("hidden"); renderArt();
+  try {
+    const r = await api(`/api/users/${state.uid}/release/${id}`);
+    if (art.id === id && r.images?.length) { art.imgs = r.images; renderArt(); }
+  } catch {}
+}
+function renderArt() {
+  const im = art.imgs[art.i];
+  $("#artImg").src = im?.uri || "";
+  $("#artCount").textContent = art.imgs.length ? `${art.i + 1} / ${art.imgs.length}${im?.type === "primary" ? " · cover" : ""}` : "No photos on Discogs";
+  $("#artPrev").disabled = $("#artNext").disabled = art.imgs.length < 2;
+  $("#artThumbs").innerHTML = art.imgs.length > 1 ? art.imgs.map((x, i) => `<img src="${esc(x.thumb || x.uri)}" data-ai="${i}" class="${i === art.i ? "on" : ""}" alt="">`).join("") : "";
+  $("#artDiscogs").href = `https://www.discogs.com/release/${art.id}/image/`;
+}
+const artStep = d => { if (art.imgs.length > 1) { art.i = (art.i + d + art.imgs.length) % art.imgs.length; renderArt(); } };
+const closeArt = () => $("#artModal").classList.add("hidden");
+document.addEventListener("click", e => {
+  const t = e.target.closest("[data-art]"); if (!t || t.classList.contains("ini")) return;
+  e.preventDefault(); e.stopPropagation();
+  const m = (t.style.backgroundImage || "").match(/url\(["']?(.*?)["']?\)/);
+  openArt(Number(t.dataset.art), m?.[1]);
+}, true);
+$("#artPrev").onclick = () => artStep(-1);
+$("#artNext").onclick = () => artStep(1);
+$("#artClose").onclick = closeArt;
+$("#artModal").onclick = e => { if (e.target.id === "artModal" || e.target.classList.contains("artstage")) closeArt(); const th = e.target.closest("[data-ai]"); if (th) { art.i = +th.dataset.ai; renderArt(); } };
+document.addEventListener("keydown", e => {
+  if ($("#artModal").classList.contains("hidden")) return;
+  if (e.key === "ArrowLeft") artStep(-1); else if (e.key === "ArrowRight") artStep(1); else if (e.key === "Escape") closeArt(); else return;
+  e.preventDefault(); e.stopImmediatePropagation();
+}, true);
+let artX = null;
+$("#artImg").addEventListener("touchstart", e => { artX = e.touches[0].clientX; }, { passive: true });
+$("#artImg").addEventListener("touchend", e => { if (artX == null) return; const dx = e.changedTouches[0].clientX - artX; if (Math.abs(dx) > 40) artStep(dx < 0 ? 1 : -1); artX = null; });
+
 const THEMES = [
   { id: "hole", name: "Record Hole", year: "", sw: ["#13110f", "#1c1916", "#e8743b", "#f2b34a", "#efe6d8"] },
   { id: "linn", name: "LinnDrum", year: "1982", sw: ["#232220", "#F26B0F", "#C41E1E", "#404040", "#4E3A2D"] },
