@@ -1022,3 +1022,6 @@ body.docked #player:not(.audioonly) ~ .vidtab { bottom: 233px; }
 .dcmenu .dch { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
 .dcmenu label { display: flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; }
 :is([data-theme="space"], [data-theme="night"]) .dcmenu { background: var(--brushed); }
+.drow .dcadd { flex: none; min-width: 74px; padding: 5px 8px; font-size: 12.5px; white-space: nowrap; }
+.drow { grid-template-columns: 46px auto 1fr auto auto; }
+@media (max-width: 760px) { .drow { grid-template-columns: 46px auto 1fr; } }

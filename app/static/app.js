@@ -1756,14 +1756,16 @@ function renderDigital() {
     const who = d.track_artist || d.artist || "";
     const what = d.track_title || d.title || "";
     const q = encodeURIComponent(`${who} ${what}`.replace(/\(\d+\)/g, "").trim());
+    const cn = (d.crates || []).map(id => dcrates.find(c => c.id === id)?.name).filter(Boolean);
     return `<div class="drow ${d.status === "bought" ? "bought" : ""}" data-item="${d.item_id}">
       ${thumbOr(d.thumb, d.label)}
+      <button data-a="crate" class="dcadd ${cn.length ? "on" : ""}" title="${cn.length ? "In: " + esc(cn.join(", ")) + " · tap to change" : "Add to a crate"}">${cn.length ? `▦ ${cn.length}` : "＋ Crate"}</button>
       <div class="main"><b>${d.track_position ? `${esc(d.track_position)} · ${esc(d.track_title)}` : `${esc(d.title)} <span>(whole record)</span>`}</b>
         <span>${esc(who)}${d.track_position ? ` — from ${esc(d.title)}` : ""}</span>
         <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div>
         ${d.slsk ? `<div class="sk-pill ${d.slsk.state}" title="${esc(d.slsk.name)} from ${esc(d.slsk.user)}">⇣ ${skLabel(d.slsk)} · ${esc(d.slsk.user)} · ${esc(d.slsk.name)}</div>` : ""}</div>
       <div class="stores">${state.slsk?.configured ? `<button class="slsk" data-a="slsk" title="Search Soulseek and send to slskd">⇣ Soulseek</button>` : ""}${d.track_title ? `<a class="pullfile" href="/api/users/${state.uid}/digital/${d.item_id}/audio" download title="Low bit rate: the YouTube audio the player scrubs and pitches. Fine for previewing, not for playing out. The first time takes a few seconds.">⇣ LBR File</a>` : ""}${stores(q).map(([n, u]) => `<a href="${u}" target="_blank">${n}</a>`).join("")}</div>
-      <div class="acts"><button data-a="crate" class="dccount ${d.crates?.length ? "on" : ""}" title="Put this in crates">▦${d.crates?.length ? ` ${d.crates.length}` : ""}</button><button data-a="play" title="Play">▶</button>
+      <div class="acts"><button data-a="play" title="Play">▶</button>
         <button data-a="got" title="${d.status === "bought" ? "Move back to To get" : "Got it"}">${d.status === "bought" ? "↺" : "✓"}</button>
         <button data-a="rm" title="Remove">✕</button></div></div>`;
   }).join("") : `<p class="empty">${digSt === "bought" ? "Nothing marked as got yet." : "Empty. Tap the USB button on a record or a single track to save it here."}</p>`;
