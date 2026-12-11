@@ -1027,3 +1027,15 @@ body.docked #player:not(.audioonly) ~ .vidtab { bottom: 233px; }
 @media (max-width: 760px) { .drow { grid-template-columns: auto 46px 1fr; } }
 .drow .dcadd { min-width: 0 !important; width: 40px; height: 32px; padding: 0 !important; font-weight: 700; font-size: 13px; letter-spacing: .02em; }
 .dcwhole { display: flex; gap: 10px; align-items: center; margin: -4px 0 12px; }
+
+/* BPM readout is the detect button; tiny edit link under it; Reset sits over the fader's centre */
+.pbpmcol { display: flex; flex-direction: column; align-items: center; gap: 2px; flex: none; }
+button.pbpm { cursor: pointer; font: inherit; color: inherit; }
+button.pbpm.unknown b { animation: none; }
+button.pbpm.busy { opacity: .7; cursor: progress; }
+button.pbpm:disabled { cursor: default; opacity: .6; }
+.pbpmedit { font-size: 11px; color: var(--muted); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; line-height: 1.1; }
+.pbpmedit:hover { color: var(--accent); }
+.hcol { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; }
+.hcol .htrack { width: 100%; }
+.preset { padding: 2px 12px !important; font-size: 11.5px !important; height: 22px; }

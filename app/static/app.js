@@ -25,6 +25,7 @@ async function api(path, opts = {}) {
 }
 
 function progressBar(el, p, msg) {
+  if (!el) return;
   el.classList.remove("hidden");
   $("div", el).style.width = `${Math.round(p * 100)}%`;
   $("span", el).textContent = msg;
@@ -34,7 +35,7 @@ async function pollJob(job, bar) {
   while (true) {
     const j = await api(`/api/jobs/${job.id}`);
     progressBar(bar, j.progress, j.message);
-    if (j.status === "done") { setTimeout(() => bar.classList.add("hidden"), 1200); return j.result; }
+    if (j.status === "done") { if (bar) setTimeout(() => bar.classList.add("hidden"), 1200); return j.result; }
     if (j.status === "error") { progressBar(bar, 1, "⚠ " + j.error); throw new Error(j.error); }
     await new Promise(r => setTimeout(r, 900));
   }
@@ -1496,7 +1497,9 @@ function updatePitchUI() {
   const key = t?.key || (player.setMode && player.records[player.ri]?.key);
   const semis = player.mt ? 0 : Math.round(12 * Math.log2(rate()));
   $("#pBpmFrom").textContent = [bpm && player.pitch ? `from ${bpm}` : "", key ? `key ${fmtKey(key)}${semis ? ` → ${fmtKey(shiftKey(key, semis))} (${semis > 0 ? "+" : ""}${semis} st)` : ""}` : ""].filter(Boolean).join(" · ");
-  $("#pDetect").classList.toggle("hidden", !!bpm || !t);
+  $("#pBpmBox").classList.toggle("unknown", !bpm);
+  $("#pBpmBox").disabled = !t;
+  $("#pBpmEdit").classList.toggle("hidden", !t);
   $("#pAutoWrap").classList.toggle("hidden", !player.setMode);
   $("#pAuto").checked = store.get("pAuto", true);
 }
@@ -1584,7 +1587,24 @@ $("#pMT").onclick = () => { player.mt = !player.mt; store.set("pMT", player.mt);
 $$(".ppre").forEach(b => b.onclick = () => { if (player.range < 6) player.range = 8; setPitch(+b.dataset.p); });
 $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; applyPitch(); };
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
-$("#pDetect").onclick = () => { const q = player.queue[player.i]; if (player.rec && q?.pos) openMeta(player.rec.id, q.pos); };
+// One tap on the BPM readout: analyze this track's audio and fill in BPM + key. "edit" opens the full BPM & KEY dialog.
+$("#pBpmBox").onclick = async () => {
+  const q = player.queue[player.i], r = player.rec; if (!r || !q?.pos || $("#pBpmBox").classList.contains("busy")) return;
+  const t = curTrack();
+  if (t?.bpm && !confirm("This track already has a BPM. Analyze the audio again?")) return;
+  $("#pBpmBox").classList.add("busy"); $("#pBpm").textContent = "…"; $("#pNote").textContent = "Listening for the tempo and key…";
+  try {
+    const job = await api(`/api/users/${state.uid}/meta/${r.id}/analyze?pos=${encodeURIComponent(q.pos)}`, { method: "POST", body: { allow_youtube: store.get("allowYT", true) } });
+    const out = await pollJob(job);
+    const d = await api(`/api/meta/${r.id}?pos=${encodeURIComponent(q.pos)}`);
+    const tt = (r.tracklist || []).find(x => x.position === q.pos);
+    if (tt) { tt.bpm = d.bpm; tt.key = d.key; }
+    $("#pNote").textContent = `Heard ${out.analysis.bpm} BPM · ${fmtKey(out.analysis.key) || "?"}. Not right? Tap edit.`;
+    mdlg.rid = r.id; metaChanged();
+  } catch (err) { $("#pNote").textContent = "Couldn't analyze this one: " + err.message; }
+  $("#pBpmBox").classList.remove("busy"); updatePitchUI();
+};
+$("#pBpmEdit").onclick = () => { const q = player.queue[player.i]; if (player.rec && q?.pos) openMeta(player.rec.id, q.pos); };
 
 function openPlayingRecord() {
   const r = player.rec; if (!r) return;
