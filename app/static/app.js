@@ -1759,7 +1759,7 @@ function renderDigital() {
     const cn = (d.crates || []).map(id => dcrates.find(c => c.id === id)?.name).filter(Boolean);
     return `<div class="drow ${d.status === "bought" ? "bought" : ""}" data-item="${d.item_id}">
       ${thumbOr(d.thumb, d.label)}
-      <button data-a="crate" class="dcadd ${cn.length ? "on" : ""}" title="${cn.length ? "In: " + esc(cn.join(", ")) + " · tap to change" : "Add to a crate"}">${cn.length ? `▦ ${cn.length}` : "＋ Crate"}</button>
+      <button data-a="crate" class="dcadd ${cn.length ? "on" : ""}" title="${cn.length ? "In: " + esc(cn.join(", ")) + " · tap to change" : "Add to a crate"}">${cn.length ? `${CRATEI} ${cn.length === 1 ? esc(cn[0]).slice(0, 14) : cn.length + " crates"}` : "＋ Crate"}</button>
       <div class="main"><b>${d.track_position ? `${esc(d.track_position)} · ${esc(d.track_title)}` : `${esc(d.title)} <span>(whole record)</span>`}</b>
         <span>${esc(who)}${d.track_position ? ` — from ${esc(d.title)}` : ""}</span>
         <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div>
@@ -2115,6 +2115,7 @@ async function metaChanged() {
 
 // ---------------------------------------------------------------- settings
 const KEYI = `<svg class="keyi" viewBox="0 0 24 12" width="1.5em" height=".75em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="3.6"/><path d="M8.6 6H22M18 6v3.6M21.4 6v2.6"/></svg>`;
+const CRATEI = `<svg viewBox="0 0 24 20" width="1.15em" height=".95em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-.12em"><path d="M2 6h20v12H2z"/><path d="M2 10.5h20M2 14.5h20M6 6V3h12v3"/></svg>`;
 const USB = `<svg class="usbi" viewBox="0 0 24 24" width="1.05em" height="1.05em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v14"/><path d="M9.6 6 12 3.5 14.4 6"/><path d="M12 13.5 7 10.5V8.6"/><circle cx="7" cy="7.4" r="1.3" fill="currentColor"/><path d="M12 15.5l5-3v-2.3"/><rect x="15.8" y="7.8" width="2.4" height="2.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19.2" r="2" fill="currentColor" stroke="none"/></svg>`;
 // ---- cover close-up: every photo Discogs has for the release
 const art = { imgs: [], i: 0, id: null };
