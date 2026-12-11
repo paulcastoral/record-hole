@@ -55,6 +55,12 @@ CREATE TABLE IF NOT EXISTS meta_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, release_id INTEGER, position TEXT, before TEXT, after TEXT,
   user_id INTEGER, created_at REAL, undone INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS dcrates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, created_at REAL
+);
+CREATE TABLE IF NOT EXISTS dcrate_items (
+  crate_id INTEGER, item_id INTEGER, added_at REAL, PRIMARY KEY (crate_id, item_id)
+);
 CREATE TABLE IF NOT EXISTS user_prefs (
   user_id INTEGER, key TEXT, value TEXT, PRIMARY KEY (user_id, key)
 );

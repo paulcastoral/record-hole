@@ -945,7 +945,10 @@ class DigitalItem(BaseModel):
 @app.get("/api/users/{uid}/digital")
 def digital_list(uid: int):
     rows = db.q("SELECT * FROM digital WHERE user_id=? ORDER BY created_at DESC", (uid,))
-    return [{**json.loads(r["summary"] or "{}"), "id": r["release_id"], "item_id": r["id"],
+    mem = {}
+    for m in db.q("SELECT ci.crate_id, ci.item_id FROM dcrate_items ci JOIN dcrates c ON c.id=ci.crate_id WHERE c.user_id=?", (uid,)):
+        mem.setdefault(m["item_id"], []).append(m["crate_id"])
+    return [{**json.loads(r["summary"] or "{}"), "id": r["release_id"], "item_id": r["id"], "crates": mem.get(r["id"], []),
              "track_position": r["track_position"], "track_title": r["track_title"],
              "track_artist": r["track_artist"], "status": r["status"], "saved_at": r["created_at"],
              "slsk": {"user": r["slsk_user"], "name": r["slsk_name"], "state": r["slsk_state"],
@@ -963,8 +966,66 @@ def digital_add(uid: int, body: DigitalItem):
     return {"ok": True, "keys": digital_keys(uid)}
 
 
+# ---- crates inside the Digital Crates (like playlists): an item can sit in several
+class CrateName(BaseModel):
+    name: str
+
+
+def _crate(uid, cid):
+    c = db.q1("SELECT * FROM dcrates WHERE id=? AND user_id=?", (cid, uid))
+    if not c:
+        raise HTTPException(404, "No such crate")
+    return c
+
+
+@app.get("/api/users/{uid}/dcrates")
+def dcrates_list(uid: int):
+    return [dict(r) for r in db.q("SELECT c.id, c.name, COUNT(ci.item_id) n FROM dcrates c LEFT JOIN dcrate_items ci ON ci.crate_id=c.id "
+                                  "WHERE c.user_id=? GROUP BY c.id ORDER BY c.name COLLATE NOCASE", (uid,))]
+
+
+@app.post("/api/users/{uid}/dcrates")
+def dcrates_add(uid: int, body: CrateName):
+    name = body.name.strip()[:60] or "New crate"
+    return {"id": db.x("INSERT INTO dcrates(user_id, name, created_at) VALUES (?,?,?)", (uid, name, time.time())), "name": name}
+
+
+@app.patch("/api/users/{uid}/dcrates/{cid}")
+def dcrates_rename(uid: int, cid: int, body: CrateName):
+    _crate(uid, cid)
+    db.x("UPDATE dcrates SET name=? WHERE id=?", (body.name.strip()[:60] or "Crate", cid))
+    return {"ok": True}
+
+
+@app.delete("/api/users/{uid}/dcrates/{cid}")
+def dcrates_delete(uid: int, cid: int):
+    """Deletes the crate only; the tracks stay in your Digital Crates."""
+    _crate(uid, cid)
+    db.x("DELETE FROM dcrate_items WHERE crate_id=?", (cid,))
+    db.x("DELETE FROM dcrates WHERE id=?", (cid,))
+    return {"ok": True}
+
+
+class CrateItems(BaseModel):
+    item_ids: list[int]
+    on: bool = True
+
+
+@app.post("/api/users/{uid}/dcrates/{cid}/items")
+def dcrates_items(uid: int, cid: int, body: CrateItems):
+    _crate(uid, cid)
+    mine = {r["id"] for r in db.q("SELECT id FROM digital WHERE user_id=?", (uid,))}
+    ids = [i for i in body.item_ids if i in mine]
+    if body.on:
+        db.xmany("INSERT OR IGNORE INTO dcrate_items VALUES (?,?,?)", [(cid, i, time.time()) for i in ids])
+    else:
+        db.xmany("DELETE FROM dcrate_items WHERE crate_id=? AND item_id=?", [(cid, i) for i in ids])
+    return {"ok": True}
+
+
 @app.delete("/api/users/{uid}/digital/{item_id}")
 def digital_remove(uid: int, item_id: int):
+    db.x("DELETE FROM dcrate_items WHERE item_id=?", (item_id,))
     db.x("DELETE FROM digital WHERE user_id=? AND id=?", (uid, item_id))
     return {"ok": True, "keys": digital_keys(uid)}
 

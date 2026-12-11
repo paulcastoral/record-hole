@@ -651,3 +651,26 @@ def test_keyword_plus():
     one = len(c.get(f"/api/users/{uid}/base", params={"base": f"keyword:popular|{a}"}).json()["records"])
     both = len(c.get(f"/api/users/{uid}/base", params={"base": f"keyword:popular|{a} + {b}"}).json()["records"])
     assert both > one, "+ adds the second word's matches"
+
+
+def test_digital_crates():
+    u = c.post("/api/users", json={"name": "DC", "token": "dc"}).json(); uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    rid = fake_discogs.COLLECTION[0]
+    for pos in ("A1", "B1"):
+        c.post(f"/api/users/{uid}/digital", json={"release_id": rid, "track_position": pos, "track_title": f"T{pos}", "track_artist": "X"})
+    items = c.get(f"/api/users/{uid}/digital").json()
+    xmas = c.post(f"/api/users/{uid}/dcrates", json={"name": "Xmas party"}).json()["id"]
+    warm = c.post(f"/api/users/{uid}/dcrates", json={"name": "Warm up"}).json()["id"]
+    c.post(f"/api/users/{uid}/dcrates/{xmas}/items", json={"item_ids": [i["item_id"] for i in items]})
+    c.post(f"/api/users/{uid}/dcrates/{warm}/items", json={"item_ids": [items[0]["item_id"]]})
+    crates = {r["name"]: r["n"] for r in c.get(f"/api/users/{uid}/dcrates").json()}
+    assert crates == {"Warm up": 1, "Xmas party": 2}
+    got = {i["item_id"]: set(i["crates"]) for i in c.get(f"/api/users/{uid}/digital").json()}
+    assert got[items[0]["item_id"]] == {xmas, warm}
+    c.post(f"/api/users/{uid}/dcrates/{xmas}/items", json={"item_ids": [items[1]["item_id"]], "on": False})
+    c.patch(f"/api/users/{uid}/dcrates/{warm}", json={"name": "Opening"})
+    c.delete(f"/api/users/{uid}/dcrates/{xmas}")
+    assert [(r["name"], r["n"]) for r in c.get(f"/api/users/{uid}/dcrates").json()] == [("Opening", 1)]
+    assert len(c.get(f"/api/users/{uid}/digital").json()) == 2, "deleting a crate keeps the tracks"
+    assert c.post(f"/api/users/999/dcrates/{warm}/items", json={"item_ids": [1]}).status_code == 404

@@ -22,7 +22,7 @@
   <nav>
     <button data-view="dig" class="on">Dig</button>
     <button data-view="library">Collections</button>
-    <button data-view="digital">Digital crate</button>
+    <button data-view="digital">Digital Crates</button>
     <button data-view="sets">Sets</button>
   </nav>
   <input id="gSearch" class="gsearch" placeholder="🔍  Search Discogs & your crates   /" autocomplete="off">
@@ -199,6 +199,7 @@
       <button id="digSlskAll" class="ghost" title="Search Soulseek for everything in To get and send the confident matches to slskd">⇣ Send all to Soulseek</button>
       <span class="muted">Records and tracks you want digitally. Local only: nothing here touches your Discogs wantlist.</span>
     </div>
+    <div id="dcBar" class="dcbar"></div>
     <div id="skSetPanel" class="sksetpanel hidden"></div>
     <div id="slskBar" class="progress hidden"><div></div><span></span></div>
     <div id="slskReport" class="slskreport hidden"></div>
@@ -242,7 +243,7 @@
   <div class="box sheet trks">
     <div class="grab"></div>
     <div class="row" style="justify-content:space-between"><div><h3>Tracks</h3><span id="trkFor" class="muted"></span></div><button id="trkClose" class="ghost sm">✕</button></div>
-    <div class="seg" id="trkSrc"><button data-src="collection" class="on">Collection</button><button data-src="want">Wantlist</button><button data-src="digital">Digital crate</button></div>
+    <div class="seg" id="trkSrc"><button data-src="collection" class="on">Collection</button><button data-src="want">Wantlist</button><button data-src="digital">Digital Crates</button></div>
     <input id="trkQ" placeholder="🔍  Search tracks, artists, records, BPM or key">
     <div id="trkCount" class="mono muted" style="font-size:11.5px"></div>
     <div id="trkList" class="trklist"></div>

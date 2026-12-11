@@ -1004,7 +1004,7 @@ body.pitch-open[data-view="sets"] .vidtab { bottom: 236px; }
 #baseSeg { flex-wrap: wrap; }
 
 #pHideVid { display: none !important; }
-body:not(.docked) .vidtab { bottom: 112px; }
+body:not(.docked) .vidtab { bottom: 152px; }
 body:not(.docked) #player:not(.audioonly) ~ .vidtab { bottom: 329px; }
 body.docked #player:not(.audioonly) ~ .vidtab { bottom: 233px; }
 .kwmode { margin-top: 10px; display: flex; } .kwmode button { flex: 1; }
@@ -1012,3 +1012,13 @@ body.docked #player:not(.audioonly) ~ .vidtab { bottom: 233px; }
 /* store links + file pull in the digital crate */
 :is([data-theme="space"], [data-theme="night"]) .stores a { border-radius: 6px; padding: 3px 9px; border: 1px solid #ffffff22; background: #00000033; color: var(--ink); }
 .stores a.pullfile { color: var(--accent2); border-color: var(--accent); }
+
+/* crates inside the Digital Crates */
+.dcbar { margin: 4px 0 14px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.dcchips, .dctools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.dcchips button { padding: 6px 12px; } .dcchips small { opacity: .75; margin-left: 4px; font-family: var(--mono); }
+.dcmenu { position: absolute; z-index: 60; width: 240px; background: var(--panel); color: var(--ink); border-radius: 10px; padding: 10px 12px;
+  box-shadow: 0 0 0 1px #000a, 0 14px 30px -8px #000c; display: flex; flex-direction: column; gap: 6px; }
+.dcmenu .dch { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.dcmenu label { display: flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; }
+:is([data-theme="space"], [data-theme="night"]) .dcmenu { background: var(--brushed); }

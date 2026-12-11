@@ -121,7 +121,7 @@ function navLabel(st) {
   if (!st) return "";
   if (st.view === "entity") return st.name || (st.kind === "label" ? "the label" : "the artist");
   if (st.view === "search") return `search “${st.q}”`;
-  return { home: "Home", dig: "Dig", library: "Collections", digital: "Digital crate", sets: "Sets", settings: "Settings" }[st.view] || st.view;
+  return { home: "Home", dig: "Dig", library: "Collections", digital: "Digital Crates", sets: "Sets", settings: "Settings" }[st.view] || st.view;
 }
 const navMax = { get: () => Number(sessionStorage.getItem("rh.navmax") || 0), set: v => sessionStorage.setItem("rh.navmax", v) };
 function updateBackBtn() {
@@ -622,7 +622,7 @@ function rcardHTML(r, o = {}) {
       <button class="digfrom" data-act="digfrom">⛏ Dig from</button>
       ${o.sheet ? "" : `<button class="icon" data-act="play" title="Play all tracks">▶</button>`}
       ${o.owned ? `<span class="ownpill" title="In your collection">✓ In your collection</span>` : `<button class="icon ${loved ? "loved" : ""}" data-act="love" title="Discogs wantlist: ${o.kind === "want" ? "remove or re-add" : "pick a pressing"}">${loved ? "♥" : "♡"}</button>`}
-      <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Digital crate (local, not Discogs)">${USB}</button>
+      <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Save to your Digital Crates (local, not Discogs)">${USB}</button>
       <button class="icon" data-act="set" title="Add to a set">＋</button>
       ${o.kind === "found" ? `<button class="icon" data-act="bought" title="${r.status === "bought" ? "Mark as not bought" : "I bought it"}">${r.status === "bought" ? "↺" : "✓"}</button>` : ""}
       ${o.sheet ? "" : `<button class="icon" data-act="dismiss" title="Not for me — never show again">✕</button>`}
@@ -710,7 +710,7 @@ function cardHTML(r, opts = {}) {
     </div>
     <div class="foot">
       ${opts.noLove ? "" : `<button data-act="love" class="${loved ? "loved" : ""}" title="Discogs wantlist">♥</button>`}
-      <button data-act="drec" class="${state.digital[r.id + ":"] ? "on" : ""}" title="Digital crate (local, not Discogs)">${USB}</button>
+      <button data-act="drec" class="${state.digital[r.id + ":"] ? "on" : ""}" title="Save to your Digital Crates (local, not Discogs)">${USB}</button>
       <button data-act="set" title="Add to a set">＋</button>
       ${opts.digFrom ? `<button data-act="digfrom" title="Dig from this record">⛏</button>` : ""}
       ${opts.status ? `<button data-act="bought" title="Mark bought">${r.status === "bought" ? "↺" : "✓"}</button>` : ""}
@@ -1244,7 +1244,7 @@ const listenSrc = () => store.get("listen", "ytaudio");
 
 function trackQueue(r) {
   const tl = r.tracklist || [];
-  if (tl.length) return tl.map(t => {
+  if (tl.length) return tl.filter(t => !r.onlyPos || r.onlyPos.includes(t.position)).map(t => {
     let artist = t.artist || r.artist, track = t.title;
     const genericTitle = /^(untitled|unknown|no title|track ?\d*|side ?[a-d]|[a-d]\d?|-)?( \d+)?$/i.test((t.title || "").trim());
     const genericArtist = /^(unknown artist|various|no artist|anonymous|unknown)$/i.test((artist || "").trim());
@@ -1283,7 +1283,7 @@ async function playTrack(r, t, keep) {
 async function play(r, preferTitle, keepRecords) {
   if (!keepRecords) { player.records = []; player.setMode = null; }
   player.rec = r; player.track = null;
-  if (!r.tracklist && !r.videos) { try { const full = await api(`/api/users/${state.uid}/release/${r.id}`); Object.assign(r, full); } catch {} }
+  if (!r.tracklist?.length && !r.videos?.length) { try { const full = await api(`/api/users/${state.uid}/release/${r.id}`); Object.assign(r, full); } catch {} }
   player.queue = trackQueue(r);
   player.i = 0;
   if (preferTitle) { const k = player.queue.findIndex(q => (q.track || q.title || "").toLowerCase().includes(preferTitle.toLowerCase())); if (k >= 0) player.i = k; }
@@ -1687,7 +1687,7 @@ async function loadDigital(refresh = true) {
   if (!state.slsk) state.slsk = await api(`/api/users/${state.uid}/slskd`).catch(() => null);
   $("#digSlskAll").classList.toggle("hidden", !state.slsk?.configured);
   $("#digSlskSetup").textContent = state.slsk?.configured ? "⚙ Soulseek" : "⇣ Set up Soulseek";
-  digitalItems = await api(`/api/users/${state.uid}/digital`);
+  [digitalItems] = await Promise.all([api(`/api/users/${state.uid}/digital`), loadCrates()]);
   renderDigital();
   if (refresh && state.slsk?.configured && digitalItems.some(d => d.slsk && d.slsk.state !== "done")) {
     await api(`/api/users/${state.uid}/digital/slsk/refresh`, { method: "POST" }).catch(() => {});
@@ -1700,9 +1700,54 @@ async function loadDigital(refresh = true) {
 }
 let skTimer = null;
 const skLabel = s => ({ queued: "queued", downloading: `${Math.round(s.pct)}%`, done: "downloaded", failed: "failed, try another" }[s.state] || s.state);
+// ---- crates inside the Digital Crates (playlists)
+let dcrates = [], dcSel = null;
+async function loadCrates() { dcrates = await api(`/api/users/${state.uid}/dcrates`).catch(() => []); if (dcSel && !dcrates.some(c => c.id === dcSel)) dcSel = null; }
+function renderCrateBar() {
+  const sel = dcrates.find(c => c.id === dcSel);
+  $("#dcBar").innerHTML = `<div class="dcchips"><button data-dc="" class="${dcSel ? "" : "on"}">Everything <small>${digitalItems.length}</small></button>
+    ${dcrates.map(c => `<button data-dc="${c.id}" class="${c.id === dcSel ? "on" : ""}">${esc(c.name)} <small>${c.n}</small></button>`).join("")}
+    <button data-dcnew class="ghost dcnew">＋ New crate</button></div>
+    ${sel ? `<div class="dctools"><button data-dcplay>▶ Play crate</button><button data-dcren class="ghost">Rename</button><button data-dcdel class="ghost">Delete crate</button></div>` : ""}`;
+}
+async function newCrate(addItem) {
+  const name = prompt("Name the crate (e.g. Xmas party, Warm-up, Sunday digs):"); if (!name?.trim()) return null;
+  const c = await api(`/api/users/${state.uid}/dcrates`, { method: "POST", body: { name } });
+  if (addItem) await api(`/api/users/${state.uid}/dcrates/${c.id}/items`, { method: "POST", body: { item_ids: [addItem] } });
+  return c;
+}
+$("#dcBar").onclick = async e => {
+  const b = e.target.closest("button"); if (!b) return;
+  if (b.hasAttribute("data-dc")) { dcSel = Number(b.dataset.dc) || null; return renderDigital(); }
+  if (b.hasAttribute("data-dcnew")) { const c = await newCrate(); if (c) { dcSel = c.id; await loadCrates(); renderDigital(); } return; }
+  const sel = dcrates.find(c => c.id === dcSel); if (!sel) return;
+  if (b.hasAttribute("data-dcren")) { const name = prompt("Rename crate:", sel.name); if (name?.trim()) { await api(`/api/users/${state.uid}/dcrates/${sel.id}`, { method: "PATCH", body: { name } }); await loadCrates(); renderDigital(); } return; }
+  if (b.hasAttribute("data-dcdel")) { if (confirm(`Delete the crate “${sel.name}”? The tracks stay in your Digital Crates.`)) { await api(`/api/users/${state.uid}/dcrates/${sel.id}`, { method: "DELETE" }); dcSel = null; await loadCrates(); renderDigital(); } return; }
+  if (b.hasAttribute("data-dcplay")) {
+    const items = digitalItems.filter(d => d.crates?.includes(sel.id));
+    playAll(items.map(d => ({ ...d, onlyPos: d.track_position ? [d.track_position] : null })));
+  }
+};
+// the per-row crate menu
+function crateMenu(anchor, d) {
+  $("#dcMenu")?.remove();
+  const m = document.createElement("div"); m.id = "dcMenu"; m.className = "dcmenu";
+  m.innerHTML = `<div class="dch">Crates for this track</div>` + (dcrates.length ? dcrates.map(c => `<label><input type="checkbox" data-c="${c.id}" ${d.crates?.includes(c.id) ? "checked" : ""}> ${esc(c.name)}</label>`).join("") : `<p class="muted">No crates yet.</p>`) +
+    `<button class="ghost sm" data-mnew>＋ New crate with this</button>`;
+  document.body.appendChild(m);
+  const r = anchor.getBoundingClientRect();
+  m.style.top = `${r.bottom + scrollY + 6}px`; m.style.left = `${Math.min(r.left + scrollX, innerWidth - 260)}px`;
+  m.onchange = async e => { const cb = e.target.closest("[data-c]"); if (!cb) return;
+    await api(`/api/users/${state.uid}/dcrates/${cb.dataset.c}/items`, { method: "POST", body: { item_ids: [d.item_id], on: cb.checked } });
+    d.crates = cb.checked ? [...(d.crates || []), +cb.dataset.c] : (d.crates || []).filter(x => x !== +cb.dataset.c);
+    await loadCrates(); renderDigital(); };
+  m.onclick = async e => { if (e.target.closest("[data-mnew]")) { m.remove(); const c = await newCrate(d.item_id); if (c) { await loadCrates(); await loadDigital(false); } } };
+  setTimeout(() => document.addEventListener("click", function off(ev) { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener("click", off); } }), 0);
+}
 function renderDigital() {
+  renderCrateBar();
   const f = $("#digFilter").value.toLowerCase();
-  const list = digitalItems.filter(d => (digSt === "all" || d.status === digSt) &&
+  const list = digitalItems.filter(d => (digSt === "all" || d.status === digSt) && (!dcSel || d.crates?.includes(dcSel)) &&
     (!f || [d.artist, d.title, d.track_title, d.track_artist, d.label].join(" ").toLowerCase().includes(f)));
   $("#digitalList").innerHTML = list.length ? list.map(d => {
     const who = d.track_artist || d.artist || "";
@@ -1715,7 +1760,7 @@ function renderDigital() {
         <div class="mono muted">${[d.label, d.catno, d.year].filter(Boolean).map(esc).join(" · ")}</div>
         ${d.slsk ? `<div class="sk-pill ${d.slsk.state}" title="${esc(d.slsk.name)} from ${esc(d.slsk.user)}">⇣ ${skLabel(d.slsk)} · ${esc(d.slsk.user)} · ${esc(d.slsk.name)}</div>` : ""}</div>
       <div class="stores">${state.slsk?.configured ? `<button class="slsk" data-a="slsk" title="Search Soulseek and send to slskd">⇣ Soulseek</button>` : ""}${d.track_title ? `<a class="pullfile" href="/api/users/${state.uid}/digital/${d.item_id}/audio" download title="Low bit rate: the YouTube audio the player scrubs and pitches. Fine for previewing, not for playing out. The first time takes a few seconds.">⇣ LBR File</a>` : ""}${stores(q).map(([n, u]) => `<a href="${u}" target="_blank">${n}</a>`).join("")}</div>
-      <div class="acts"><button data-a="play" title="Play">▶</button>
+      <div class="acts"><button data-a="crate" class="dccount ${d.crates?.length ? "on" : ""}" title="Put this in crates">▦${d.crates?.length ? ` ${d.crates.length}` : ""}</button><button data-a="play" title="Play">▶</button>
         <button data-a="got" title="${d.status === "bought" ? "Move back to To get" : "Got it"}">${d.status === "bought" ? "↺" : "✓"}</button>
         <button data-a="rm" title="Remove">✕</button></div></div>`;
   }).join("") : `<p class="empty">${digSt === "bought" ? "Nothing marked as got yet." : "Empty. Tap the USB button on a record or a single track to save it here."}</p>`;
@@ -1727,6 +1772,7 @@ $("#digitalList").onclick = async e => {
   const d = digitalItems.find(x => x.item_id === Number(b.closest(".drow").dataset.item));
   if (b.dataset.a === "rm") { state.digital = (await api(`/api/users/${state.uid}/digital/${d.item_id}`, { method: "DELETE" })).keys; return loadDigital(); }
   if (b.dataset.a === "slsk") return openSlsk(d);
+  if (b.dataset.a === "crate") { e.stopPropagation(); return crateMenu(b, d); }
   if (b.dataset.a === "got") { await api(`/api/users/${state.uid}/digital/${d.item_id}/status`, { method: "POST", body: { status: d.status === "bought" ? "want" : "bought" } }); return loadDigital(); }
   if (b.dataset.a === "play") {
     const rec = { ...d };
@@ -1881,7 +1927,7 @@ function renderLocal(L) {
   $("#sHead").innerHTML = "";
   $("#sBody").innerHTML = (total ? "" : `<p class="empty">Nothing of yours matches “${esc(srch.q)}”. Try the Releases tab to search all of Discogs.</p>`)
     + sec("Collection", srch.items.filter(r => r._k === "collection")) + sec("Wantlist", srch.items.filter(r => r._k === "want"))
-    + sec("Found", srch.items.filter(r => r._k === "found")) + sec("Digital crate", srch.items.filter(r => r._k === "digital"))
+    + sec("Found", srch.items.filter(r => r._k === "found")) + sec("Digital Crates", srch.items.filter(r => r._k === "digital"))
     + ((L.sets || []).length ? `<h5 class="lsec">Sets</h5><ul class="lsets">${L.sets.map(s => `<li data-set="${s.id}">${esc(s.name)} <span class="muted">${s.n}</span></li>`).join("")}</ul>` : "")
     + (srch.tracks.length ? `<h5 class="lsec">Tracks · ${srch.tracks.length}</h5><div class="trklist">${srch.tracks.map((t, i) => `<div class="trk ptrk" data-ti="${i}">
         ${srcIcon(t)}${thumbOr(t.thumb, t.label, "tthumb")}<span class="pos">${esc(t.position)}</span>
@@ -2258,7 +2304,7 @@ async function renderHome() {
         ${found.length ? `<div class="mini-tiles">${found.slice(0, 6).map(r => `<div class="tile" data-found="${r.id}">
           <div class="cv ${r.cover || r.thumb ? "" : "ini"}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}</div>
           <b>${esc(r.title)}</b><span>${esc(r.artist)}</span></div>`).join("")}</div>` : `<p class="empty-s">Records you ♡ while digging land here.</p>`}</section>
-      <section><h3>Digital crate <a data-go="digital">Open →</a></h3>
+      <section><h3>Digital Crates <a data-go="digital">Open →</a></h3>
         ${dig.length ? `<div class="hlist">${dig.filter(d => d.status !== "bought").slice(0, 6).map(d => `<div class="hrow" data-go="digital">${thumbOr(d.thumb, d.label)}
           <div class="t"><b>${esc(d.track_title || d.title)}</b><span>${esc(d.track_artist || d.artist)}${d.track_title ? ` · ${esc(d.title)}` : ""}</span></div></div>`).join("")}</div>`
           : `<p class="empty-s">Tap the USB button on a record or track to save it for buying digitally.</p>`}</section>
