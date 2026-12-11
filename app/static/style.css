@@ -936,3 +936,15 @@ a.brand { text-decoration: none; color: var(--ink); }
 .pctl { gap: 12px !important; align-items: center; }
 .pctl button { flex: none; }
 .pctl #pPitchBtn { margin-left: 6px; }
+
+/* record pop-up: long tracklists scroll so the player stays on screen */
+.modal .box.sheet.rec { max-height: 96vh; overflow: hidden; display: flex; flex-direction: column; }
+.sheet.rec #recBody { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.sheet.rec .sheetcard { display: flex; flex-direction: column; min-height: 0; max-height: 96vh; overflow: hidden; }
+.sheet.rec .sheetcard > :not(.tracks) { flex: none; }
+.sheet.rec .sheetcard .tracks { flex: 1 1 auto; min-height: 86px; max-height: none; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+
+/* tempo control only in the record pop-up (and the Sets page, where it matches master tempo) */
+body:not(.docked):not([data-view="sets"]) :is(#pPitchBtn, #pitchPanel) { display: none !important; }
+body.pitch-open:not(.docked):not([data-view="sets"]) { padding-bottom: 130px; }
+body.pitch-open:not(.docked):not([data-view="sets"]) #pMedia { bottom: 112px; }

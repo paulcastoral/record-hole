@@ -160,6 +160,7 @@ $("#brandHome").onclick = e => { e.preventDefault(); if (state.uid) show("home")
 
 function show(view) {
   state.view = view;
+  document.body.dataset.view = view;
   if (view !== "search" && view !== "setup") navPush({ view });
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== `view-${view}`));
   $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
@@ -665,6 +666,7 @@ async function digFrom(r) {
 }
 
 $("#playAll").onclick = () => playAll(visibleResults());
+$("#shuffleAll").onclick = () => playAll(visibleResults(), true);
 
 // ---------------------------------------------------------------- library + found (simple cards)
 function cardHTML(r, opts = {}) {
@@ -1262,8 +1264,12 @@ async function play(r, preferTitle, keepRecords) {
   if (preferTitle) { const k = player.queue.findIndex(q => (q.track || q.title || "").toLowerCase().includes(preferTitle.toLowerCase())); if (k >= 0) player.i = k; }
   renderPlayer();
 }
-function playAll(records) {
+function playAll(records, shuffle = false) {
   if (!records.length) return;
+  if (shuffle) {
+    records = [...records];
+    for (let i = records.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [records[i], records[j]] = [records[j], records[i]]; }
+  }
   player.records = records; player.ri = 0;
   play(records[0], records[0].track_title, true);
 }
