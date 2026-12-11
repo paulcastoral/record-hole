@@ -309,14 +309,16 @@
     <button id="pClose" class="ghost" title="Close">✕</button>
   </div>
   <div id="pitchPanel" class="pitch hidden">
-    <div class="pbpm"><b id="pBpm">--</b><span>BPM</span><small id="pBpmFrom"></small><button id="pDetect" class="ghost sm">Detect BPM</button></div>
+    <div class="pbpm"><b id="pBpm">--</b><span>BPM</span><small id="pBpmFrom"></small></div>
     <div class="pfader">
       <div class="row"><button id="pDown" class="ghost sm" title="−0.1%">−</button><input type="range" id="pFader" min="-1000" max="1000" value="0"><button id="pUp" class="ghost sm" title="+0.1%">+</button><b id="pPct">+0.0%</b></div>
-      <div class="seg" id="pRange"><button data-r="6">±6</button><button data-r="10" class="on">±10</button><button data-r="16">±16</button><button data-r="50">WIDE</button></div>
+      <div class="seg" id="pRange"><button data-r="8" class="on">±8</button><button data-r="16">±16</button><button data-r="50">WIDE</button></div>
     </div>
     <div class="pbtns">
+      <button id="pDetect" class="ghost">Detect BPM</button>
       <button id="pMT" class="ghost" title="On: tempo changes keep the key. Off: like vinyl, pitch and tempo move together">Master Tempo</button>
       <button id="pReset" class="ghost">Reset</button>
+      <button class="ghost ppre" data-p="-6" title="Jump to −6%">−6</button><button class="ghost ppre" data-p="6" title="Jump to +6%">+6</button>
       <label class="check hidden" id="pAutoWrap" title="In a set, pitch each track to the set's master tempo"><input type="checkbox" id="pAuto"> Match master tempo</label>
     </div>
     <div id="pNote" class="hint pnote"></div>

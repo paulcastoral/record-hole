@@ -530,7 +530,7 @@ function tracksHTML(r) {
       ${srcIcon(t)}<span class="pos">${esc(t.position)}</span>
       <span class="tt">${t.artist ? `<i>${esc(t.artist)} – </i>` : ""}${esc(t.title)}</span>${keyed(t, r.id, true)}<span class="dur">${esc(t.duration || "")}</span>
       <button class="dg" data-act="tset" data-pos="${esc(t.position)}" title="Add this track to a set">＋</button>
-      <button class="dg ${saved ? "on" : ""}" data-act="dtrack" data-pos="${esc(t.position)}" title="${saved ? "In your digital crate" : "Save this track to your digital crate"}">${saved ? "◆" : "◇"}</button></div>`;
+      <button class="dg ${saved ? "on" : ""}" data-act="dtrack" data-pos="${esc(t.position)}" title="${saved ? "In your digital crate" : "Save this track to your digital crate"}">${USB}</button></div>`;
   }).join("");
   const more = r.tracklist.length > max ? `<button class="more" data-act="moretracks">+${r.tracklist.length - max} more</button>` : "";
   return `<div class="tracks">${rows}${more}</div>`;
@@ -599,7 +599,7 @@ function rcardHTML(r, o = {}) {
       <button class="digfrom" data-act="digfrom">⛏ Dig from this</button>
       <button class="icon" data-act="play" title="Play all tracks">▶</button>
       ${o.owned ? `<span class="ownpill" title="In your collection">✓ In your collection</span>` : `<button class="icon ${loved ? "loved" : ""}" data-act="love" title="Discogs wantlist: ${o.kind === "want" ? "remove or re-add" : "pick a pressing"}">${loved ? "♥" : "♡"}</button>`}
-      <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Digital crate (local, not Discogs)">${state.digital[r.id + ":"] ? "◆" : "◇"}</button>
+      <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Digital crate (local, not Discogs)">${USB}</button>
       <button class="icon" data-act="set" title="Add to a set">＋</button>
       ${o.kind === "found" ? `<button class="icon" data-act="bought" title="${r.status === "bought" ? "Mark as not bought" : "I bought it"}">${r.status === "bought" ? "↺" : "✓"}</button>` : ""}
       ${o.sheet ? "" : `<button class="icon" data-act="dismiss" title="Not for me — never show again">✕</button>`}
@@ -685,7 +685,7 @@ function cardHTML(r, opts = {}) {
     </div>
     <div class="foot">
       ${opts.noLove ? "" : `<button data-act="love" class="${loved ? "loved" : ""}" title="Discogs wantlist">♥</button>`}
-      <button data-act="drec" title="Digital crate (local, not Discogs)">${state.digital[r.id + ":"] ? "◆" : "◇"}</button>
+      <button data-act="drec" class="${state.digital[r.id + ":"] ? "on" : ""}" title="Digital crate (local, not Discogs)">${USB}</button>
       <button data-act="set" title="Add to a set">＋</button>
       ${opts.digFrom ? `<button data-act="digfrom" title="Dig from this record">⛏</button>` : ""}
       ${opts.status ? `<button data-act="bought" title="Mark bought">${r.status === "bought" ? "↺" : "✓"}</button>` : ""}
@@ -1381,7 +1381,7 @@ setInterval(() => {
   const fill = $("#segFill"); if (fill && dur) fill.style.width = `${(100 * cur / dur).toFixed(1)}%`;
 }, 500);
 // ---------------------------------------------------------------- pitch (Technics-style)
-Object.assign(player, { pitch: 0, range: store.get("pRange", 10), mt: store.get("pMT", false), deck: false });
+Object.assign(player, { pitch: 0, range: [8, 16, 50].includes(store.get("pRange", 8)) ? store.get("pRange", 8) : 8, mt: store.get("pMT", false), deck: false });
 const rate = () => 1 + player.pitch / 100;
 function applyPitch() {
   const a = audio();
@@ -1403,6 +1403,7 @@ function updatePitchUI() {
   $("#pPct").textContent = `${player.pitch >= 0 ? "+" : "−"}${Math.abs(player.pitch).toFixed(1)}%`;
   $$("#pRange button").forEach(b => b.classList.toggle("on", +b.dataset.r === player.range));
   $("#pMT").classList.toggle("on", player.mt);
+  $$(".ppre").forEach(b => b.classList.toggle("on", Math.abs(player.pitch - +b.dataset.p) < 0.05));
   const t = curTrack(), bpm = num(t?.bpm || (player.setMode && player.records[player.ri]?.bpm));
   $("#pBpm").textContent = bpm ? (bpm * rate()).toFixed(1) : "--";
   const key = t?.key || (player.setMode && player.records[player.ri]?.key);
@@ -1479,6 +1480,7 @@ $("#pUp").onclick = () => setPitch(player.pitch + 0.1);
 $("#pFader").ondblclick = () => setPitch(0);
 $$("#pRange button").forEach(b => b.onclick = () => { player.range = +b.dataset.r; store.set("pRange", player.range); setPitch(player.pitch); });
 $("#pMT").onclick = () => { player.mt = !player.mt; store.set("pMT", player.mt); if (player.mode === "yt" && !player.deck) enterDeck(); else applyPitch(); };
+$$(".ppre").forEach(b => b.onclick = () => { if (player.range < 6) player.range = 8; setPitch(+b.dataset.p); });
 $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; applyPitch(); };
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
 $("#pDetect").onclick = () => { const q = player.queue[player.i]; if (player.rec && q?.pos) openMeta(player.rec.id, q.pos); };
@@ -1616,7 +1618,7 @@ function renderDigital() {
       <div class="acts"><button data-a="play" title="Play">▶</button>
         <button data-a="got" title="${d.status === "bought" ? "Move back to To get" : "Got it"}">${d.status === "bought" ? "↺" : "✓"}</button>
         <button data-a="rm" title="Remove">✕</button></div></div>`;
-  }).join("") : `<p class="empty">${digSt === "bought" ? "Nothing marked as got yet." : "Empty. Tap ◇ on a record or a single track to save it here."}</p>`;
+  }).join("") : `<p class="empty">${digSt === "bought" ? "Nothing marked as got yet." : "Empty. Tap the USB button on a record or a single track to save it here."}</p>`;
 }
 $("#digFilter").oninput = renderDigital;
 $$("#digTabs button").forEach(b => b.onclick = () => { digSt = b.dataset.st; $$("#digTabs button").forEach(x => x.classList.toggle("on", x === b)); renderDigital(); });
@@ -1961,15 +1963,19 @@ async function metaChanged() {
 }
 
 // ---------------------------------------------------------------- settings
+const USB = `<svg class="usbi" viewBox="0 0 24 24" width="1.05em" height="1.05em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v14"/><path d="M9.6 6 12 3.5 14.4 6"/><path d="M12 13.5 7 10.5V8.6"/><circle cx="7" cy="7.4" r="1.3" fill="currentColor"/><path d="M12 15.5l5-3v-2.3"/><rect x="15.8" y="7.8" width="2.4" height="2.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19.2" r="2" fill="currentColor" stroke="none"/></svg>`;
 const THEMES = [
   { id: "hole", name: "Record Hole", year: "", sw: ["#13110f", "#1c1916", "#e8743b", "#f2b34a", "#efe6d8"] },
   { id: "linn", name: "LinnDrum", year: "1982", sw: ["#232220", "#F26B0F", "#C41E1E", "#404040", "#4E3A2D"] },
   { id: "mpc", name: "MPC60", year: "1988", sw: ["#E6E5E7", "#B2B0B3", "#86A8C4", "#E0625A", "#F2EBE5"] },
   { id: "sp12", name: "SP-12", year: "1985", sw: ["#A3A3A6", "#1E4E99", "#4B87C1", "#ECE8E8", "#253f68"] },
+  { id: "space", name: "Space Age", year: "1971", sw: ["#EC8A1E", "#DCDCD8", "#1E1E1D", "#FF9B2F", "#9FE6C4"] },
   { id: "maestro", name: "Maestro Rhythm & Sound", year: "1968", sw: ["#0F0D0E", "#FF6E0A", "#B3E7E1", "#F7E400", "#FAFAFC"] },
 ];
 function applyTheme(id) { document.documentElement.dataset.theme = id; store.set("theme", id); }
 applyTheme(store.get("theme", "hole"));
+const setHdr = () => document.documentElement.style.setProperty("--hdr", ($("header")?.offsetHeight || 62) + "px");
+setHdr(); addEventListener("resize", setHdr);
 
 function renderSettings() {
   const u = state.users.find(x => x.id === state.uid) || {};
@@ -2118,7 +2124,7 @@ async function renderHome() {
       <section><h3>Digital crate <a data-go="digital">Open →</a></h3>
         ${dig.length ? `<div class="hlist">${dig.filter(d => d.status !== "bought").slice(0, 6).map(d => `<div class="hrow" data-go="digital">${thumbOr(d.thumb, d.label)}
           <div class="t"><b>${esc(d.track_title || d.title)}</b><span>${esc(d.track_artist || d.artist)}${d.track_title ? ` · ${esc(d.title)}` : ""}</span></div></div>`).join("")}</div>`
-          : `<p class="empty-s">Tap ◇ on a record or track to save it for buying digitally.</p>`}</section>
+          : `<p class="empty-s">Tap the USB button on a record or track to save it for buying digitally.</p>`}</section>
       <section><h3>Sets <a data-go="sets">Open →</a></h3>
         ${sets.length ? `<div class="hlist">${sets.slice(0, 6).map(s => `<div class="hrow" data-set="${s.id}"><div class="t"><b>${esc(s.name)}</b>
           <span>${s.n} records${s.master_bpm ? ` · master ${esc(s.master_bpm)} BPM` : ""}</span></div></div>`).join("")}</div>` : `<p class="empty-s">Build a set from any record with ＋.</p>`}</section>
