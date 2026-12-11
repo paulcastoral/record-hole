@@ -870,7 +870,7 @@ a.brand { text-decoration: none; color: var(--ink); }
 /* pitch: seek on top, then buttons row with readout, then a full-width fader with range keys */
 #pMain { display: flex; flex-direction: column; }
 #pMain .pbar { order: -1; margin-bottom: 8px; }
-.pitch { display: flex !important; flex-direction: column; gap: 10px !important; align-items: stretch !important; }
+.pitch:not(.hidden) { display: flex !important; } .pitch { flex-direction: column; gap: 10px !important; align-items: stretch !important; }
 .prow2, .hfader { width: 100%; box-sizing: border-box; }
 .prow2 { display: flex; align-items: center; gap: 10px; }
 .prow2 .pbpm { flex: none; padding: 6px 12px; min-width: 0; align-items: baseline; flex-wrap: nowrap; }
@@ -954,3 +954,13 @@ body.pitch-open:not(.docked):not([data-view="sets"]) #pMedia { bottom: 112px; }
 body.docked .vidtab { bottom: 16px; }
 body.pitch-open[data-view="sets"] .vidtab { bottom: 236px; }
 .hidevid { opacity: 1 !important; }
+
+#pSmart { font-size: 15px; }
+:is([data-theme="space"], [data-theme="night"]) :is(#pSmart, #rh) { width: 46px; height: 46px; padding: 0; border-radius: 50%; }
+
+/* pop-up player: now playing on top, transport centred with the scrubber right under it */
+.pslot #pMain .prow { flex-wrap: wrap; justify-content: center; row-gap: 12px; }
+.pslot #pMain .prow .pinfo { flex: 1 1 calc(100% - 60px); }
+.pslot #pMain .pctl { flex: 1 1 100%; justify-content: center; }
+.pslot #pMain .pbar { order: 1; width: min(100%, 520px); align-self: center; margin: 2px 0 6px; }
+.pslot #pMain #pitchPanel { order: 2; }

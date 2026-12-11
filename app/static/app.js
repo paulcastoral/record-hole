@@ -1325,7 +1325,7 @@ async function renderPlayer() {
     return;
   }
   updatePitchUI();
-  $("#pTrack").textContent = [`Track ${player.i + 1} of ${player.queue.length}${t?.duration ? ` (${t.duration})` : ""}`, r.year, r.label, q.via].filter(Boolean).join(" · ") + where;
+  $("#pTrack").textContent = [player.smart && player.smartWhy ? `✦ ${player.smartWhy}` : "", `Track ${player.i + 1} of ${player.queue.length}${t?.duration ? ` (${t.duration})` : ""}`, r.year, r.label, q.via].filter(Boolean).join(" · ") + where;
   if (q.pos) { player.track = q.pos; $$(`.rcard[data-id="${r.id}"] .trk[data-pos="${CSS.escape(q.pos)}"], #recBody .trk[data-pos="${CSS.escape(q.pos)}"]`).forEach(x => x.classList.add("playing")); }
   $("#pPlay").textContent = "❚❚";
   const tuck = document.body.classList.contains("docked") && innerWidth < 1200 && !player.forceVideo;   // iPad: keep the video off the pop-up
@@ -1360,7 +1360,56 @@ async function renderPlayer() {
     $("#ytHost").outerHTML = `<iframe id="ytHost" src="https://www.youtube-nocookie.com/embed/${q.id}?autoplay=1" allow="autoplay; encrypted-media"></iframe>`;
   }
 }
+// ---- Smart shuffle: after each track, jump to the most similar record in what you're digging through
+const tmeta = r => (r.tracklist || []).find(t => t.bpm || t.key) || {};
+function similarity(a, b) {
+  let s = 0; const why = [];
+  const sa = new Set(a.styles || []), sb = b.styles || [];
+  const shared = sb.filter(x => sa.has(x));
+  if (shared.length) { s += 3 * shared.length / Math.max(sa.size, sb.length, 1); why.push(shared[0]); }
+  if (a.label && a.label === b.label) { s += 2; why.push("same label"); }
+  const aa = new Set((a.artist || "").split(", ").map(x => x.toLowerCase()));
+  if ((b.artist || "").split(", ").some(x => aa.has(x.toLowerCase()))) { s += 2.5; why.push("same artist"); }
+  const via = new Set((a.chips || []).map(c => c.name || c.t).filter(Boolean));
+  const viaHit = (b.chips || []).filter(c => via.has(c.name || c.t)).length;
+  if (viaHit) { s += Math.min(viaHit, 3) * 0.8; why.push("shared credits"); }
+  if (a.year && b.year) s -= Math.min(Math.abs(a.year - b.year), 20) / 6;
+  const ta = tmeta(a), tb = tmeta(b);
+  if (ta.bpm && tb.bpm) { const r = Math.abs(ta.bpm / tb.bpm - 1); if (r < 0.06) { s += 1.2; why.push("close tempo"); } }
+  if (ta.key && tb.key && keyMatch(ta.key, tb.key)?.ok) { s += 1; why.push("key fits"); }
+  return { s, why };
+}
+function audioPos() { return player.mode === "audio" ? audio().currentTime : (yt?.getCurrentTime ? yt.getCurrentTime() : 0); }
+function smartPool() {
+  if (player.records.length) return player.records;
+  if (state.view === "dig" && typeof visibleResults === "function") return visibleResults();
+  return [];
+}
+function smartNext() {
+  const cur = player.rec; const pool = smartPool().filter(r => r.id !== cur?.id);
+  if (!cur || !pool.length) return false;
+  player.played = player.played || new Set();
+  let fresh = pool.filter(r => !player.played.has(r.id));
+  if (!fresh.length) { player.played.clear(); fresh = pool; }
+  const ranked = fresh.map(r => ({ r, ...similarity(cur, r) })).sort((x, y) => y.s - x.s);
+  const top = ranked.slice(0, 4), pick = top[Math.floor(Math.random() * top.length)];
+  player.played.add(cur.id); player.hist = [...(player.hist || []), cur].slice(-50);
+  player.smartWhy = pick.why.slice(0, 2).join(" · ");
+  play(pick.r, null, true);
+  return true;
+}
+$("#pSmart").onclick = () => {
+  player.smart = !player.smart; store.set("smart", player.smart);
+  $("#pSmart").classList.toggle("on", player.smart);
+  $("#pSmart").title = player.smart ? "Smart shuffle on: next plays something similar" : "Smart shuffle: next plays something similar";
+};
+player.smart = store.get("smart", false); $("#pSmart").classList.toggle("on", player.smart);
+
 function step(d) {
+  if (player.smart && !player.setMode) {
+    if (d > 0 && smartNext()) return;
+    if (d < 0 && player.hist?.length && audioPos() < 4) { const back = player.hist.pop(); player.smartWhy = ""; play(back, null, true); return; }
+  }
   // Next/prev moves through this record's tracks, then on to the next record in "play all".
   const last = player.i + d >= player.queue.length || player.i + d < 0;
   // In a set, each record plays just its chosen track, then the next record.
