@@ -958,9 +958,25 @@ body.pitch-open[data-view="sets"] .vidtab { bottom: 236px; }
 #pSmart { font-size: 15px; }
 :is([data-theme="space"], [data-theme="night"]) :is(#pSmart, #rh) { width: 46px; height: 46px; padding: 0; border-radius: 50%; }
 
-/* pop-up player: now playing on top, transport centred with the scrubber right under it */
-.pslot #pMain .prow { flex-wrap: wrap; justify-content: center; row-gap: 12px; }
-.pslot #pMain .prow .pinfo { flex: 1 1 calc(100% - 60px); }
-.pslot #pMain .pctl { flex: 1 1 100%; justify-content: center; }
-.pslot #pMain .pbar { order: 1; width: min(100%, 520px); align-self: center; margin: 2px 0 6px; }
+/* pop-up player: song info + transport on one row, scrubber right below */
+.pslot #pMain .pbar { order: 1; margin: 10px 0 4px; }
 .pslot #pMain #pitchPanel { order: 2; }
+
+/* segmented switches: one bezel around a joined strip, thin dividers, lit segment glows */
+:is([data-theme="space"], [data-theme="night"]) .seg, :is([data-theme="space"], [data-theme="night"]) .seg.mini {
+  gap: 0 !important; padding: 0 !important; border-radius: 10px; overflow: visible; background: #07080b;
+  box-shadow: 0 0 0 1.5px #07080b, 0 0 0 4px var(--bezel), 0 0 0 5px var(--bezel-edge), 0 8px 12px -3px #000b !important;
+}
+:is([data-theme="space"], [data-theme="night"]) .seg :is(button, #rh) {
+  border-radius: 0; margin: 0; background: var(--key-face); color: var(--key-ink);
+  box-shadow: inset 0 1px 0 #ffffff1f, inset 0 -2px 4px #00000080, inset -1px 0 0 #000000cc, inset 1px 0 0 #ffffff0d !important;
+}
+:is([data-theme="space"], [data-theme="night"]) .seg :is(button:first-child, #rh) { border-radius: 9px 0 0 9px; }
+:is([data-theme="space"], [data-theme="night"]) .seg :is(button:last-child, #rh) { border-radius: 0 9px 9px 0; box-shadow: inset 0 1px 0 #ffffff1f, inset 0 -2px 4px #00000080, inset 1px 0 0 #ffffff0d !important; }
+:is([data-theme="space"], [data-theme="night"]) .seg :is(button.on, #rh) {
+  background: radial-gradient(ellipse at 50% 35%, #ffe2bc, #ffb15c 50%, #f08a1f) !important; color: #2a1503; text-shadow: 0 1px 0 #ffffff66;
+  box-shadow: inset 0 1px 0 #ffffffaa, inset 0 -2px 5px #b3530a99, 0 0 18px #ff9b2fcc, 0 0 6px #ff9b2f !important; position: relative; z-index: 1;
+}
+:is([data-theme="space"], [data-theme="night"]) .pslot :is(#pPrev, #pNext, #pSmart, #pPitchBtn, #rh) { width: 40px; height: 40px; font-size: 13px; }
+:is([data-theme="space"], [data-theme="night"]) .pslot :is(.pp, #rh) { width: 52px !important; height: 52px !important; }
+:is([data-theme="space"], [data-theme="night"]) .pslot .pctl { gap: 11px !important; }
