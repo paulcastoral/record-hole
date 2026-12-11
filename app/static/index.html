@@ -329,19 +329,22 @@
   </div>
   <div id="pitchPanel" class="pitch hidden">
     <div class="prow2">
-      <button class="pbpm" id="pBpmBox" title="Tap to detect the BPM and key from the audio"><b id="pBpm">--</b><span class="bpmlbl">BPM<span id="pBpmEdit" class="pbpmedit" title="Type in the BPM or key yourself">edit</span></span><small id="pBpmFrom"></small></button>
       <div class="pbtns">
-        <button id="pMT" class="ghost" title="On: tempo changes keep the key. Off: like vinyl, pitch and tempo move together">Master Tempo</button>
-        <button class="ghost ppre" data-p="-6" title="Jump to −6%">−6</button><button id="pReset" class="ghost" title="Back to 0%">Reset</button><button class="ghost ppre" data-p="6" title="Jump to +6%">+6</button>
-        <label class="check hidden" id="pAutoWrap" title="In a set, pitch each track to the set's master tempo"><input type="checkbox" id="pAuto"> Match master tempo</label>
+        <div class="pl"><b id="pPct">+0.0%</b>
+          <label class="check hidden" id="pAutoWrap" title="In a set, pitch each track to the set's master tempo"><input type="checkbox" id="pAuto"> Match master tempo</label></div>
+        <div class="pc"><button class="ghost ppre" data-p="-12" title="Jump to −12%">−12</button><button class="ghost ppre" data-p="-6" title="Jump to −6%">−6</button><button id="pReset" class="ghost" title="Back to 0%">Reset</button><button class="ghost ppre" data-p="6" title="Jump to +6%">+6</button><button class="ghost ppre" data-p="12" title="Jump to +12%">+12</button></div>
+        <div class="pfill"></div>
       </div>
-      <b id="pPct">+0.0%</b>
     </div>
     <div class="hfader" title="Pitch. Double-click the fader to reset.">
       <button id="pDown" class="ghost nudge" title="−0.1%">−</button>
       <div class="htrack"><input type="range" id="pFader" min="-1000" max="1000" value="0" aria-label="Pitch"></div>
       <button id="pUp" class="ghost nudge" title="+0.1%">+</button>
-      <div class="seg mini" id="pRange"><button data-r="8" class="on">±8</button><button data-r="16">±16</button><button data-r="50">W</button></div>
+    </div>
+    <div class="pmod">
+        <button class="pbpm" id="pBpmBox" title="Tap to detect the BPM and key from the audio"><b id="pBpm">--</b><span class="bpmlbl">BPM<span id="pBpmEdit" class="pbpmedit" title="Type in the BPM or key yourself">edit</span></span><small id="pBpmFrom"></small></button>
+        <div class="seg mini" id="pRange"><button data-r="8" class="on">±8</button><button data-r="16">±16</button><button data-r="50">W</button></div>
+        <button id="pMT" class="ghost" title="On: tempo changes keep the key. Off: like vinyl, pitch and tempo move together">Master Tempo</button>
     </div>
     <div id="pNote" class="hint pnote"></div>
   </div>

@@ -1584,7 +1584,11 @@ $("#pUp").onclick = () => setPitch(player.pitch + 0.1);
 $("#pFader").ondblclick = () => setPitch(0);
 $$("#pRange button").forEach(b => b.onclick = () => { player.range = +b.dataset.r; store.set("pRange", player.range); setPitch(player.pitch); });
 $("#pMT").onclick = () => { player.mt = !player.mt; store.set("pMT", player.mt); if (player.mode === "yt" && !player.deck) enterDeck(); else applyPitch(); };
-$$(".ppre").forEach(b => b.onclick = () => { if (player.range < 6) player.range = 8; setPitch(+b.dataset.p); });
+$$(".ppre").forEach(b => b.onclick = () => {
+  const p = +b.dataset.p;
+  if (Math.abs(p) > player.range) { player.range = Math.abs(p) <= 16 ? 16 : 50; store.set("pRange", player.range); }
+  setPitch(p);
+});
 $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; applyPitch(); };
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
 // One tap on the BPM readout: analyze this track's audio and fill in BPM + key. "edit" opens the full BPM & KEY dialog.
