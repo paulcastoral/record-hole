@@ -320,7 +320,7 @@
     <button id="pClose" class="ghost" title="Close">✕</button>
   </div>
   <div id="pitchPanel" class="pitch hidden">
-    <div class="pleft">
+    <div class="prow2">
       <div class="pbpm"><b id="pBpm">--</b><span>BPM</span><small id="pBpmFrom"></small></div>
       <div class="pbtns">
         <button id="pDetect" class="ghost">Detect BPM</button>
@@ -329,17 +329,15 @@
         <button class="ghost ppre" data-p="-6" title="Jump to −6%">−6</button><button class="ghost ppre" data-p="6" title="Jump to +6%">+6</button>
         <label class="check hidden" id="pAutoWrap" title="In a set, pitch each track to the set's master tempo"><input type="checkbox" id="pAuto"> Match master tempo</label>
       </div>
-      <div id="pNote" class="hint pnote"></div>
-    </div>
-    <div class="vfader" title="Pitch: up is slower, down is faster (like a Technics). Double-click the fader to reset.">
       <b id="pPct">+0.0%</b>
-      <div class="seg mini" id="pRange"><button data-r="8" class="on">±8</button><button data-r="16">±16</button><button data-r="50">W</button></div>
-      <div class="vbody">
-        <button id="pDown" class="ghost nudge" title="−0.1%">−</button>
-        <div class="vtrack"><input type="range" id="pFader" min="-1000" max="1000" value="0" aria-label="Pitch"></div>
-        <button id="pUp" class="ghost nudge" title="+0.1%">+</button>
-      </div>
     </div>
+    <div class="hfader" title="Pitch. Double-click the fader to reset.">
+      <button id="pDown" class="ghost nudge" title="−0.1%">−</button>
+      <div class="htrack"><input type="range" id="pFader" min="-1000" max="1000" value="0" aria-label="Pitch"></div>
+      <button id="pUp" class="ghost nudge" title="+0.1%">+</button>
+      <div class="seg mini" id="pRange"><button data-r="8" class="on">±8</button><button data-r="16">±16</button><button data-r="50">W</button></div>
+    </div>
+    <div id="pNote" class="hint pnote"></div>
   </div>
   <div class="pbar"><span id="pCur" class="mono">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0"><span id="pDur" class="mono">0:00</span></div>
  </div>
