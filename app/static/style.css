@@ -751,20 +751,36 @@ a.brand { text-decoration: none; color: var(--ink); }
 }
 :is([data-theme="space"], [data-theme="night"]) :is(input, textarea)::placeholder { color: #9c8c78; }
 
-/* keys */
-:is([data-theme="space"], [data-theme="night"]) button { border-radius: 9px; box-shadow: 0 1px 0 #ffffff80 inset, 0 3px 6px -2px #0008; }
-:is([data-theme="space"], [data-theme="night"]) button:not(.ghost):not(.digfrom):not(.pp):not(.big):not(.on) { background: linear-gradient(180deg, var(--key1), var(--key2)); color: var(--key-ink); box-shadow: 0 1px 0 #ffffff26 inset, 0 0 0 1px #00000080, 0 3px 6px -2px #0009; }
-:is([data-theme="space"], [data-theme="night"]) :is(.trk, .ractions, .rcard) button:is(.on) { background: linear-gradient(180deg, var(--key1), var(--key2)); color: #ffb35c; text-shadow: 0 0 8px #ff9b2fcc; box-shadow: 0 0 0 1px #ff9b2f, 0 0 12px #ff9b2f66; }
-:is([data-theme="space"], [data-theme="night"]) .trk button { padding: 2px 7px; }
-:is([data-theme="space"], [data-theme="night"]) button:is(.digfrom, .big), :is([data-theme="space"], [data-theme="night"]) button.on:not(.ghost) { background: linear-gradient(180deg, #ffb055, #f28a1c); color: #3a1a02; box-shadow: 0 1px 0 #ffd9a8 inset, 0 0 12px #ff9b2f66, 0 3px 6px -2px #0008; }
-:is([data-theme="space"], [data-theme="night"]) button.ghost { background: linear-gradient(180deg, var(--key1), var(--key2)); color: var(--key-ink); border: 0; box-shadow: 0 1px 0 #ffffff26 inset, 0 0 0 1px #00000080, 0 3px 6px -2px #0009; }
-:is([data-theme="space"], [data-theme="night"]) button.ghost.on, :is([data-theme="space"], [data-theme="night"]) .recacts .ghost.on, :is([data-theme="space"], [data-theme="night"]) .ppre.on, :is([data-theme="space"], [data-theme="night"]) #pMT.on {
-  color: #ffb35c; text-shadow: 0 0 8px #ff9b2fcc; box-shadow: 0 1px 0 #ffffff26 inset, 0 0 0 1px #ff9b2f, 0 0 12px #ff9b2f66;
+/* keys: bezel-ringed hardware buttons (":is(..., #rh)" lifts specificity over the base layout rules) */
+[data-theme="space"] { --bezel: #b3b3ae; --bezel-edge: #6f6f6b; }
+[data-theme="night"] { --bezel: #5b5d62; --bezel-edge: #1a1b1d; }
+:is([data-theme="space"], [data-theme="night"]) {
+  --key-face: linear-gradient(180deg, var(--key1), var(--key2));
+  --key-ring: inset 0 1px 0 #ffffff24, inset 0 -2px 4px #0000008c, 0 0 0 1.5px #07080b, 0 0 0 4px var(--bezel), 0 0 0 5px var(--bezel-edge), 0 8px 12px -3px #000b;
+  --key-ring-sm: inset 0 1px 0 #ffffff24, inset 0 -1px 3px #0000008c, 0 0 0 1px #07080b, 0 0 0 3px var(--bezel), 0 0 0 4px var(--bezel-edge), 0 5px 8px -3px #000b;
+  --lit-face: radial-gradient(ellipse at 50% 28%, #ffd6a0, #ffa040 55%, #e2770e);
+  --lit-ring: inset 0 1px 0 #ffffff55, inset 0 -2px 4px #9a430099, 0 0 0 1.5px #3a1a02, 0 0 0 4px var(--bezel), 0 0 0 5px var(--bezel-edge), 0 0 22px #ff9b2f99, 0 8px 12px -3px #000b;
 }
-:is([data-theme="space"], [data-theme="night"]) .pp { width: 50px; height: 50px; background: radial-gradient(circle at 40% 35%, #ffc274, #f28a1c 70%) !important; box-shadow: 0 0 0 4px #c8c8c3, 0 0 0 5px #8f8f8a, 0 0 16px #ff9b2f88, 0 4px 8px #0007 !important; }
-:is([data-theme="space"], [data-theme="night"]) .seg { border: 0; border-radius: 9px; gap: 2px; background: #111; padding: 2px; box-shadow: 0 0 0 1px #8f8f8a; }
-:is([data-theme="space"], [data-theme="night"]) .seg button { background: linear-gradient(180deg, var(--key1), var(--key2)); color: var(--key-ink); box-shadow: none; border: 0 !important; border-radius: 7px; }
-:is([data-theme="space"], [data-theme="night"]) .seg button.on { background: linear-gradient(180deg, #ffbe72, #f5962e); color: #3a1a02; box-shadow: 0 0 12px #ff9b2f88; }
+:is([data-theme="space"], [data-theme="night"]) :is(button, #rh) { border: 0; border-radius: 10px; background: var(--key-face); color: var(--key-ink); box-shadow: var(--key-ring); text-shadow: 0 1px 0 #0008; transition: filter .12s, transform .06s; }
+:is([data-theme="space"], [data-theme="night"]) :is(button, #rh):hover { filter: brightness(1.12); }
+:is([data-theme="space"], [data-theme="night"]) :is(button, #rh):active { transform: translateY(1px); }
+:is([data-theme="space"], [data-theme="night"]) :is(.trk button, .nudge, button.sm, .seg.mini button, #rh) { box-shadow: var(--key-ring-sm); }
+:is([data-theme="space"], [data-theme="night"]) :is(button.on, button.loved, .ppre.on, #pMT.on, .seg button.on, button.big, #rh) {
+  background: var(--lit-face); color: #2a1503; text-shadow: 0 1px 0 #ffffff55; box-shadow: var(--lit-ring);
+}
+:is([data-theme="space"], [data-theme="night"]) :is(.trk button.on, .seg.mini button.on, #rh) { box-shadow: inset 0 1px 0 #ffffff55, 0 0 0 1px #3a1a02, 0 0 0 3px var(--bezel), 0 0 0 4px var(--bezel-edge), 0 0 14px #ff9b2f99; }
+:is([data-theme="space"], [data-theme="night"]) :is(button.digfrom, #rh) { background: var(--key-face); color: #ffb35c; text-shadow: 0 0 10px #ff9b2fcc, 0 0 2px #ff9b2f; font-weight: 700; letter-spacing: .2px; }
+:is([data-theme="space"], [data-theme="night"]) :is(#pPrev, #pNext, #rh) { width: 46px; height: 46px; padding: 0; border-radius: 50%; font-size: 15px; }
+:is([data-theme="space"], [data-theme="night"]) :is(.pp, #rh) { width: 58px !important; height: 58px !important; padding: 0 !important; flex: none; border-radius: 50%; font-size: 20px; background: radial-gradient(circle at 42% 32%, #ffe0b4, #ffa647 45%, #e57a10 80%); color: #2a1503;
+  box-shadow: inset 0 2px 2px #ffffff66, inset 0 -3px 6px #9a430099, 0 0 0 2px #3a1a02, 0 0 0 6px var(--bezel), 0 0 0 7px var(--bezel-edge), 0 0 26px #ff9b2faa, 0 8px 14px -3px #000c; }
+:is([data-theme="space"], [data-theme="night"]) :is(#pPitchBtn, #rh) { width: 46px; height: 46px; padding: 0; }
+:is([data-theme="space"], [data-theme="night"]) .pctl { gap: 16px !important; padding: 6px; }
+:is([data-theme="space"], [data-theme="night"]) .seg { border: 0; border-radius: 12px; gap: 8px; background: transparent; padding: 5px; box-shadow: none; }
+:is([data-theme="space"], [data-theme="night"]) .seg.mini { gap: 7px; padding: 4px; }
+:is([data-theme="space"], [data-theme="night"]) :is(.ractions, .pbtns, .hfader, .prow2) { gap: 12px !important; }
+:is([data-theme="space"], [data-theme="night"]) .ractions { padding-top: 6px; }
+:is([data-theme="space"], [data-theme="night"]) .trk button { padding: 2px 8px; margin-left: 6px; }
+:is([data-theme="space"], [data-theme="night"]) .ractions .ownpill { border-radius: 10px; }
 :is([data-theme="space"], [data-theme="night"]) nav button { background: transparent !important; color: var(--ink) !important; box-shadow: none !important; }
 :is([data-theme="space"], [data-theme="night"]) nav button.on { background: linear-gradient(180deg, var(--key1), var(--key2)) !important; color: #ffb35c !important; box-shadow: 0 0 0 1px #000, 0 0 10px #ff9b2f44 !important; }
 
@@ -845,7 +861,6 @@ a.brand { text-decoration: none; color: var(--ink); }
 [data-theme="night"] .rthumb { box-shadow: 0 0 0 5px #121212, 0 0 0 7px #5d5e60, 0 6px 12px -4px #000; }
 [data-theme="night"] .tile .cv { box-shadow: 0 0 0 3px #121212; }
 [data-theme="night"] :is(.tracks, .pbpm, .pbar, .pinfo) { box-shadow: 0 2px 5px #000c inset, 0 0 0 2px #55575b, 0 0 0 3px #222; }
-[data-theme="night"] .pp { box-shadow: 0 0 0 4px #4b4c50, 0 0 0 5px #1a1a1a, 0 0 18px #ff9b2f88, 0 4px 8px #000a !important; }
 [data-theme="night"] .seg { box-shadow: 0 0 0 1px #000; }
 [data-theme="night"] header .brand, [data-theme="night"] .brand { color: var(--ink); }
 
