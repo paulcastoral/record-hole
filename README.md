@@ -53,7 +53,7 @@ Find records you'll love, starting from your Discogs collection. Runs on your ow
   - **≡ Add tracks** / **Tracks** library: search every track across your collection, wantlist or digital crate (by title, artist, BPM or key) and add the exact track.
   - Side panel: **Next** from your collection, **Tracklist** (○/◉ picks the track), and **To buy**. Export to CSV.
 - **Settings** (⚙ in the header):
-  - **Look**: five color profiles. Record Hole (default), LinnDrum (1982), MPC60 (1988, a light theme), SP-12 (1985), and Maestro Rhythm & Sound (1968). The choice is saved per device.
+  - **Look**: two rack finishes, saved per device. **Gunmetal & Walnut** (dark brushed plates on a walnut chassis) and **Silver & Orange** (brushed aluminum on an orange chassis).
   - **Key notation**: Camelot (default, 8A), Musical (Am) or Open Key (1m). Keys are always stored as Camelot, so switching only changes how they're shown.
   - Use YouTube for analysis, auto-load ratings & prices, reset shown-before history, bring back hidden (✕) records.
   - Your profile: rename yourself, sync, replace your Discogs token, or remove yourself from this Record Hole.

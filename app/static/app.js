@@ -164,6 +164,7 @@ function show(view) {
   if (view !== "search" && view !== "setup") navPush({ view });
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== `view-${view}`));
   $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
+  if (typeof syncPitchChrome === "function") syncPitchChrome();
   if (view === "library") loadLibrary();
   if (view === "sets") loadSets();
   if (view === "digital") loadDigital();
@@ -598,29 +599,31 @@ function rcardHTML(r, o = {}) {
                : `<span class="tag ${c.c || "via"}">${esc(c.t)}</span>`;
   }).join("");
   const styleTags = (r.styles || []).slice(0, 3).map(s => `<a class="tag style-l" data-style="${esc(s)}" title="Show only ${esc(s)} in these results">${esc(s)}</a>`).join("");
-  return `<div class="rcard ${o.sheet ? "sheetcard" : ""}" data-id="${r.id}">${o.sheet ? `<button id="recClose" class="ghost sm closex">✕</button>` : ""}
+  const price = r.lowest_price ? Number(r.lowest_price).toFixed(2) : "";
+  return `<div class="rcard ${o.sheet ? "sheetcard" : ""}" data-id="${r.id}">${o.sheet ? `<button id="recClose" class="ghost sm closex" title="Close">✕</button>` : ""}
     <div class="rtop">
-      <div class="rthumb ${r.cover || r.thumb ? "" : "ini"}" data-art="${r.id}" title="${r.cover || r.thumb ? "Close up · all photos" : ""}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}${r.score != null ? `<span class="badge">${r.score}</span>` : ""}</div>
+      <div class="coverplate"><div class="rthumb ${r.cover || r.thumb ? "" : "ini"}" data-art="${r.id}" title="${r.cover || r.thumb ? "Close up · all photos" : ""}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}${r.score != null ? `<span class="badge">${r.score}</span>` : ""}</div></div>
       <div class="rinfo">
         <div class="artist">${artistLinks(r)}</div>
         <h4${o.sheet ? "" : ` class="rtitle" data-act="open" title="Open this record"`}>${esc(r.title)}</h4>
         <div class="meta">${[esc(r.year || ""), labelLink(r), esc(r.catno || "")].filter(Boolean).join(" · ")}</div>
         <div class="tags">${r.new_artist ? `<span class="tag new">NEW ARTIST</span>` : ""}${chipTags}${styleTags}</div>
-        <div class="hw">
-          <div><small>HAVE</small>${fmtNum(r.have)}</div>
-          <div><small>WANT</small><span>${fmtNum(r.want)}${ratio != null ? ` · <span class="${ratio > 1 ? "hot" : ""}">${ratio.toFixed(1)}×</span>` : ""}</span></div>
-          ${r.lowest_price ? `<div><small>FROM</small><span>$${Number(r.lowest_price).toFixed(2)}${r.num_for_sale ? ` · ${r.num_for_sale} for sale` : ""}
-            ${usFlag(r)}</span></div>` : ""}
-          ${r.rating ? `<div><small>RATED</small>★ ${Number(r.rating).toFixed(1)}</div>` : ""}
-        </div>
-        <div class="credits"><a class="credit" href="${esc(r.uri)}" target="_blank" title="${esc((r.reasons || []).join("\n"))}">Data provided by Discogs.</a>
-          <a class="credit dlink" href="${esc(r.uri)}" target="_blank">Open on Discogs ↗</a></div>
       </div>
+    </div>
+    <div class="statplate">
+      <div class="hw">
+        <div><small>HAVE</small><b>${fmtNum(r.have)}</b></div>
+        <div><small>WANT</small><span class="numline"><b>${fmtNum(r.want)}</b>${ratio != null ? `<span class="ratio ${ratio > 1 ? "hot" : ""}">${ratio.toFixed(1)}×</span>` : ""}</span></div>
+        ${price ? `<div><small>FROM</small><span class="numline"><b>$${price}</b>${r.num_for_sale ? `<span class="sale">${r.num_for_sale} for sale</span>` : ""}${usFlag(r)}</span></div>` : ""}
+        ${r.rating ? `<div class="rated"><small>RATED</small><b>★ ${Number(r.rating).toFixed(1)}</b></div>` : ""}
+      </div>
+      <div class="credits"><a class="credit" href="${esc(r.uri)}" target="_blank" title="${esc((r.reasons || []).join("\n"))}">Data provided by Discogs.</a>
+        <a class="credit dlink" href="${esc(r.uri)}" target="_blank">Open on Discogs ↗</a></div>
     </div>
     ${o.sheet && r.tracklist === undefined ? `<div class="tracks"><p class="muted">Loading tracks…</p></div>` : tracksHTML(o.sheet ? { ...r, _allTracks: true, lean: false } : r)}
     <div class="ractions">
-      <button class="digfrom" data-act="digfrom">⛏ Dig from</button>
-      ${o.sheet ? "" : `<button class="icon" data-act="play" title="Play all tracks">▶</button>`}
+      <button class="digfrom" data-act="digfrom">↗ Dig from this</button>
+      <button class="icon playkey" data-act="play" title="Play all tracks">▶</button>
       ${o.owned ? `<span class="ownpill" title="In your collection">✓ In your collection</span>` : `<button class="icon ${loved ? "loved" : ""}" data-act="love" title="Discogs wantlist: ${o.kind === "want" ? "remove or re-add" : "pick a pressing"}">${loved ? "♥" : "♡"}</button>`}
       <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Save to your Digital Crates (local, not Discogs)">${USB}</button>
       <button class="icon" data-act="set" title="Add to a set">＋</button>
@@ -786,16 +789,26 @@ async function openRecord(r, kind) {
 }
 // While a record pop-up is open, the player's controls live inside it (the video frame stays put:
 // moving an iframe restarts it, so the video shrinks to a corner picture-in-picture instead).
+function syncPitchChrome() {
+  const panel = $("#pitchPanel"); if (!panel) return;
+  const open = !panel.classList.contains("hidden");
+  $("#pPitchBtn")?.classList.toggle("on", open);
+  const live = open && (document.body.classList.contains("docked") || document.body.dataset.view === "sets");
+  document.body.classList.toggle("pitch-open", live);
+}
 function undockPlayer() {
   const m = $("#pMain");
   if (m && m.parentElement !== $("#player")) $("#player").prepend(m);
   document.body.classList.remove("docked");
+  syncPitchChrome();
 }
 function dockPlayer() {
   const slot = $("#recBody .pslot");
   if (!slot || $("#player").classList.contains("hidden")) return undockPlayer();
+  $("#pitchPanel").classList.toggle("hidden", !store.get("pitchOpen", true));
   slot.appendChild($("#pMain"));
   document.body.classList.add("docked");
+  syncPitchChrome();
   // On narrower screens (iPad) the video would sit on top of the pop-up's controls, so tuck it away.
   if (innerWidth < 1200 && player.mode === "yt" && !player.forceVideo && player.queue[player.i]?.id) $("#pHideVid").click();
 }
@@ -1328,6 +1341,7 @@ async function renderPlayer() {
   if (!$("#recModal").classList.contains("hidden") && !document.body.classList.contains("docked")) { $("#player").classList.remove("hidden"); dockPlayer(); }
   if (q && !q.id && !q.url && !q.failed) {
     $("#player").classList.remove("hidden");
+    $("#player").classList.add("audioonly");
     $("#pTitle").textContent = `${q.artist || r.artist} — ${q.track || q.title}`; $("#pTrack").textContent = "Finding the full track…";
     const token = (player.token = (player.token || 0) + 1);
     await resolveEntry(q);
@@ -1335,6 +1349,7 @@ async function renderPlayer() {
     if (q.failed) { const allFailed = player.queue.every(x => x.failed); if (!allFailed) return step(1); }
   }
   $("#player").classList.remove("hidden");
+  $("#player").classList.add("audioonly");
   $("#pThumb").src = r.thumb || r.cover || "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   const t = q?.pos ? (r.tracklist || []).find(x => x.position === q.pos) : null;
   $("#pTitle").textContent = t ? `${t.artist || r.artist} — ${t.title}` : q ? q.title : `${r.artist} — ${r.title}`;
@@ -1344,6 +1359,12 @@ async function renderPlayer() {
   audio().pause();
   if (!q || q.failed) {
     $("#pTrack").textContent = "No audio found for this one" + where;
+    $("#player").classList.add("audioonly");
+    if (q?.pos) {
+      player.track = q.pos;
+      $$(`.rcard[data-id="${r.id}"] .trk[data-pos="${CSS.escape(q.pos)}"], #recBody .trk[data-pos="${CSS.escape(q.pos)}"]`).forEach(x => x.classList.add("playing"));
+    }
+    updatePitchUI();
     if (yt?.stopVideo) yt.stopVideo();
     return;
   }
@@ -1468,7 +1489,16 @@ setInterval(() => {
   const fill = $("#segFill"); if (fill && dur) fill.style.width = `${(100 * cur / dur).toFixed(1)}%`;
 }, 500);
 // ---------------------------------------------------------------- pitch (Technics-style)
-Object.assign(player, { pitch: 0, range: [8, 16, 50].includes(store.get("pRange", 8)) ? store.get("pRange", 8) : 8, mt: store.get("pMT", false), deck: false });
+const PITCH_RANGES = [6, 10, 16, 50];
+function normRange(v) {
+  v = Number(v);
+  if (PITCH_RANGES.includes(v)) return v;
+  if (v === 8) return 10;   // the old ±8 preset, nearest current range
+  return 16;
+}
+const storedRange = store.get("pRange", null);
+Object.assign(player, { pitch: 0, range: normRange(storedRange == null ? 16 : storedRange), mt: store.get("pMT", false), deck: false });
+if (storedRange != null && storedRange !== player.range) store.set("pRange", player.range);
 const rate = () => 1 + player.pitch / 100;
 function applyPitch() {
   const a = audio();
@@ -1493,6 +1523,7 @@ function updatePitchUI() {
   $$(".ppre").forEach(b => b.classList.toggle("on", Math.abs(player.pitch - +b.dataset.p) < 0.05));
   const t = curTrack(), bpm = num(t?.bpm || (player.setMode && player.records[player.ri]?.bpm));
   $("#pBpm").textContent = bpm ? (bpm * rate()).toFixed(1) : "--";
+  $("#pBpm").closest(".pbpm").classList.toggle("hidden", !bpm);
   const key = t?.key || (player.setMode && player.records[player.ri]?.key);
   const semis = player.mt ? 0 : Math.round(12 * Math.log2(rate()));
   $("#pBpmFrom").textContent = [bpm && player.pitch ? `from ${bpm}` : "", key ? `key ${fmtKey(key)}${semis ? ` → ${fmtKey(shiftKey(key, semis))} (${semis > 0 ? "+" : ""}${semis} st)` : ""}` : ""].filter(Boolean).join(" · ");
@@ -1570,10 +1601,18 @@ audio().addEventListener("error", () => {
   renderPlayer();
 });
 $("#pPitchBtn").onclick = () => {
-  const open = $("#pitchPanel").classList.toggle("hidden") === false;
-  $("#pPitchBtn").classList.toggle("on", open); document.body.classList.toggle("pitch-open", open);
+  const open = $("#pitchPanel").classList.contains("hidden");
+  $("#pitchPanel").classList.toggle("hidden", !open);
+  store.set("pitchOpen", open);
+  syncPitchChrome();
   if (open && player.setMode && store.get("pAuto", true) && player.mode === "yt") enterDeck();
   updatePitchUI();
+};
+$("#pStop").onclick = () => {
+  if (player.mode === "audio") { audio().pause(); try { audio().currentTime = 0; } catch {} }
+  else if (yt?.seekTo) { try { yt.pauseVideo(); } catch {} yt.seekTo(0, true); }
+  else if (yt?.stopVideo) yt.stopVideo();
+  $("#pSeek").value = 0; $("#pCur").textContent = "0:00"; $("#pPlay").textContent = "▶";
 };
 $("#pFader").oninput = e => setPitch(e.target.value / 100);
 $("#pDown").onclick = () => setPitch(player.pitch - 0.1);
@@ -1581,10 +1620,15 @@ $("#pUp").onclick = () => setPitch(player.pitch + 0.1);
 $("#pFader").ondblclick = () => setPitch(0);
 $$("#pRange button").forEach(b => b.onclick = () => { player.range = +b.dataset.r; store.set("pRange", player.range); setPitch(player.pitch); });
 $("#pMT").onclick = () => { player.mt = !player.mt; store.set("pMT", player.mt); if (player.mode === "yt" && !player.deck) enterDeck(); else applyPitch(); };
-$$(".ppre").forEach(b => b.onclick = () => { if (player.range < 6) player.range = 8; setPitch(+b.dataset.p); });
+$$(".ppre").forEach(b => b.onclick = () => {
+  const target = +b.dataset.p;
+  if (player.range < Math.abs(target)) { player.range = PITCH_RANGES.find(r => r >= Math.abs(target)) || 50; store.set("pRange", player.range); }
+  setPitch(target);
+});
 $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; applyPitch(); };
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
 $("#pDetect").onclick = () => { const q = player.queue[player.i]; if (player.rec && q?.pos) openMeta(player.rec.id, q.pos); };
+updatePitchUI();
 
 function openPlayingRecord() {
   const r = player.rec; if (!r) return;
@@ -2158,8 +2202,8 @@ $("#artImg").addEventListener("touchstart", e => { artX = e.touches[0].clientX; 
 $("#artImg").addEventListener("touchend", e => { if (artX == null) return; const dx = e.changedTouches[0].clientX - artX; if (Math.abs(dx) > 40) artStep(dx < 0 ? 1 : -1); artX = null; });
 
 const THEMES = [
-  { id: "space", name: "Space Age", year: "1971", sw: ["#EC8A1E", "#DCDCD8", "#1E1E1D", "#FF9B2F", "#9FE6C4"] },
-  { id: "night", name: "Space Age Night", year: "1971", sw: ["#4A2D1A", "#3B3C3F", "#2C3346", "#FF9B2F", "#74E8AD"] },
+  { id: "night", name: "Gunmetal & Walnut", year: "Dark", sw: ["#3a2416", "#3c3e43", "#141210", "#ff9b2f", "#3dce78"] },
+  { id: "space", name: "Silver & Orange", year: "Light", sw: ["#e37810", "#e6e6e2", "#161513", "#ff9b2f", "#b6f0d0"] },
 ];
 function applyTheme(id) { if (!THEMES.some(t => t.id === id)) id = "space"; document.documentElement.dataset.theme = id; store.set("theme", id); }
 applyTheme(store.get("theme", "space"));
@@ -2170,7 +2214,7 @@ function renderSettings() {
   const u = state.users.find(x => x.id === state.uid) || {};
   const kn = store.get("keyNote", "camelot");
   $("#settingsBody").innerHTML = `
-  <section><h3>Look</h3><p>Color profiles from classic drum machines. Saved on this device.</p>
+  <section><h3>Look</h3><p>Brushed rack plates. Gunmetal on walnut, or silver on orange. Saved on this device.</p>
     <div class="themes">${THEMES.map(t => `<div class="theme ${store.get("theme", "space") === t.id ? "on" : ""}" data-theme-id="${t.id}">
       <div class="sw">${t.sw.map(c => `<i style="background:${c}"></i>`).join("")}</div>
       <div class="nm"><b>${esc(t.name)}</b><small>${t.year}</small></div></div>`).join("")}</div></section>

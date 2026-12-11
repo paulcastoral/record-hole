@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
-<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("recordhole.theme")) || "hole"; } catch (e) {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("recordhole.theme")) || "space"; } catch (e) {}</script>
 </head>
 <body>
 <header>
@@ -319,34 +319,43 @@
 <!-- player -->
 <div id="player" class="player hidden">
  <div id="pMain">
-  <div class="prow">
+  <div class="pnow">
     <img id="pThumb" alt="">
     <div class="pinfo"><b id="pTitle"></b><span id="pSub"></span><span id="pTrack" class="mono"></span></div>
-    <div class="pctl"><button id="pPrev" class="ghost" title="Previous">⏮</button><button id="pPlay" class="pp" title="Play/pause">❚❚</button><button id="pNext" class="ghost" title="Next">⏭</button><button id="pSmart" class="ghost" title="Smart shuffle: next plays something similar">✦</button>
-      <button id="pPitchBtn" class="ghost" title="Pitch / tempo control">±</button></div>
     <button id="pClose" class="ghost" title="Close">✕</button>
   </div>
+  <div class="ptransport">
+    <div class="pctl">
+      <button id="pPrev" class="ghost" title="Previous">⏮</button>
+      <button id="pPlay" class="pp" title="Play/pause">▶</button>
+      <button id="pNext" class="ghost" title="Next">⏭</button>
+      <button id="pStop" class="ghost pstop" title="Stop">■</button>
+      <button id="pSmart" class="ghost" title="Smart shuffle: next plays something similar">✦</button>
+      <button id="pPitchBtn" class="ghost" title="Pitch / tempo control">±</button>
+    </div>
+    <button id="pDetect" class="ghost">Detect BPM</button>
+  </div>
   <div id="pitchPanel" class="pitch hidden">
-    <div class="prow2">
-      <div class="pbpm"><b id="pBpm">--</b><span>BPM</span><small id="pBpmFrom"></small></div>
+    <div class="pbpm"><b id="pBpm">--</b><span>BPM</span><small id="pBpmFrom"></small></div>
+    <div class="hfader" title="Pitch. Double-click the fader to reset.">
+      <div class="htrack"><input type="range" id="pFader" min="-1600" max="1600" value="0" aria-label="Pitch"></div>
+      <b id="pPct">+0.0%</b>
+      <button id="pDown" class="ghost nudge" title="−0.1%">−</button>
+      <button id="pUp" class="ghost nudge" title="+0.1%">+</button>
+    </div>
+    <div class="pranges">
+      <div class="seg mini" id="pRange"><button data-r="6">±6</button><button data-r="10">±10</button><button data-r="16" class="on">±16</button><button data-r="50">WIDE</button></div>
       <div class="pbtns">
-        <button id="pDetect" class="ghost">Detect BPM</button>
+        <button class="ghost ppre" data-p="-6" title="Jump the pitch to −6%">−6%</button>
+        <button class="ghost ppre" data-p="6" title="Jump the pitch to +6%">+6%</button>
         <button id="pMT" class="ghost" title="On: tempo changes keep the key. Off: like vinyl, pitch and tempo move together">Master Tempo</button>
         <button id="pReset" class="ghost">Reset</button>
-        <button class="ghost ppre" data-p="-6" title="Jump to −6%">−6</button><button class="ghost ppre" data-p="6" title="Jump to +6%">+6</button>
         <label class="check hidden" id="pAutoWrap" title="In a set, pitch each track to the set's master tempo"><input type="checkbox" id="pAuto"> Match master tempo</label>
       </div>
-      <b id="pPct">+0.0%</b>
-    </div>
-    <div class="hfader" title="Pitch. Double-click the fader to reset.">
-      <button id="pDown" class="ghost nudge" title="−0.1%">−</button>
-      <div class="htrack"><input type="range" id="pFader" min="-1000" max="1000" value="0" aria-label="Pitch"></div>
-      <button id="pUp" class="ghost nudge" title="+0.1%">+</button>
-      <div class="seg mini" id="pRange"><button data-r="8" class="on">±8</button><button data-r="16">±16</button><button data-r="50">W</button></div>
     </div>
     <div id="pNote" class="hint pnote"></div>
   </div>
-  <div class="pbar"><span id="pCur" class="mono">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0"><span id="pDur" class="mono">0:00</span></div>
+  <div class="pbar"><span id="pCur" class="mono">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0" aria-label="Position"><span id="pDur" class="mono">0:00</span></div>
  </div>
  <div id="pMedia" class="pmedia"><div id="ytHost"></div><audio id="pAudio"></audio><button id="pHideVid" class="hidevid" title="Tuck the video away; the music keeps playing">▾ Hide video</button></div>
 </div>
