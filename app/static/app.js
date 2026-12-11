@@ -1229,7 +1229,8 @@ function ytId(uri) { const m = String(uri).match(/(?:v=|youtu\.be\/|embed\/)([\w
 const srcIcon = t => t.video ? `<span class="src">▶</span>` : listenSrc() !== "apple" ? `<span class="src yt">▷</span>` : `<span class="src pv">♪</span>`;
 const srcTip = t => t.video ? "Play (video linked on Discogs)" : listenSrc() !== "apple" ? "Play (full track found on YouTube)" : "Play a 30s Apple preview";
 // Listening source: "youtube" (full tracks: Discogs videos, else a YouTube search) or "apple" (30s previews).
-const listenSrc = () => store.get("listen", "youtube");
+if (!store.get("vidDefault2")) { if (store.get("listen", "ytaudio") === "youtube") store.set("listen", "ytaudio"); store.set("vidDefault2", 1); }
+const listenSrc = () => store.get("listen", "ytaudio");
 
 function trackQueue(r) {
   const tl = r.tracklist || [];
@@ -1348,20 +1349,23 @@ async function renderPlayer() {
     $("#ytHost").classList.add("off"); $("#player").classList.add("audioonly");
     if (!audio().src.endsWith(src)) audio().src = src;
     if (player.resumeAt) { const t0 = player.resumeAt; player.resumeAt = 0; audio().addEventListener("loadedmetadata", () => { audio().currentTime = t0; }, { once: true }); }
+    if (yt?.pauseVideo) try { yt.pauseVideo(); } catch {}
     pitchForEntry(); applyPitch();
     audio().play().catch(() => {});
     prefetchNext();
     vidTab(!q.url && !!q.id);
     return;
   }
-  player.mode = "yt"; vidTab(false);
+  player.mode = "yt"; vidTab(!!q.id);
   $("#ytHost").classList.remove("off"); $("#player").classList.remove("audioonly");
   const startAt = Math.floor(player.resumeAt || 0); player.resumeAt = 0;
   if (await loadYT()) {
     if (!yt) {
       yt = new YT.Player("ytHost", { host: "https://www.youtube-nocookie.com", videoId: q.id,
         playerVars: { autoplay: 1, playsinline: 1, rel: 0, start: startAt },
-        events: { onStateChange: e => {
+        events: { onReady: e => { if (player.mode !== "yt") e.target.stopVideo(); },
+                  onStateChange: e => {
+          if (player.mode !== "yt") { if (e.data === YT.PlayerState.PLAYING || e.data === YT.PlayerState.BUFFERING) e.target.stopVideo(); return; }
           if (e.data === YT.PlayerState.ENDED) step(1);
           if (e.data === YT.PlayerState.PLAYING) $("#pPlay").textContent = "❚❚";
           if (e.data === YT.PlayerState.PAUSED) $("#pPlay").textContent = "▶";
@@ -1504,9 +1508,13 @@ function enterDeck(note) {
 }
 $("#pHideVid").onclick = () => { player.forceVideo = false; enterDeck("Video tucked away: the music keeps going through your Record Hole server. Tap ▶ Video to bring it back."); };
 // Bring the YouTube video back from audio-only, picking up where the audio is.
-function vidTab(can) { $("#pVidTab").classList.toggle("hidden", !can || player.mode !== "audio" || $("#player").classList.contains("hidden")); }
+function vidTab(can) {
+  $("#pVidTab").classList.toggle("hidden", !can || $("#player").classList.contains("hidden"));
+  $("#pVidTab").textContent = player.mode === "yt" ? "▾ Hide video" : "▶ Video";
+}
 $("#pVidTab").onclick = () => {
   const q = player.queue[player.i]; if (!q?.id) return;
+  if (player.mode === "yt") return $("#pHideVid").click();
   player.resumeAt = audio().currentTime || 0;
   audio().pause();
   if (player.pitch) { player.pitch = 0; $("#pNote").textContent = "The video can't be pitched, so pitch is back to 0."; }

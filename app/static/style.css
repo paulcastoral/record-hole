@@ -991,3 +991,8 @@ body.pitch-open[data-view="sets"] .vidtab { bottom: 236px; }
 .kwrow { margin-top: 12px; } .kwrow .row { gap: 8px; } .kwrow input { flex: 1; }
 .tag.kw { background: linear-gradient(180deg, #ffcf8a, #f5a03c) !important; color: #3a1a02 !important; }
 #baseSeg { flex-wrap: wrap; }
+
+#pHideVid { display: none !important; }
+body:not(.docked) .vidtab { bottom: 112px; }
+body:not(.docked) #player:not(.audioonly) ~ .vidtab { bottom: 329px; }
+body.docked #player:not(.audioonly) ~ .vidtab { bottom: 233px; }
