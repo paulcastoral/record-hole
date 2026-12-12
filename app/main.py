@@ -1543,4 +1543,19 @@ def favicon():
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(STATIC, "index.html"))
+    """index.html with versioned links to the CSS/JS, so every browser (LAN, Tailscale, iPad home screen)
+    picks up a new build right away instead of running a cached copy."""
+    from fastapi.responses import HTMLResponse
+    html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
+    for f in ("style.css", "app.js"):
+        v = int(os.path.getmtime(os.path.join(STATIC, f)))
+        html = html.replace(f'"/static/{f}"', f'"/static/{f}?v={v}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+
+@app.middleware("http")
+async def revalidate_static(request, call_next):
+    resp = await call_next(request)
+    if request.url.path.startswith("/static/") or request.url.path == "/":
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
