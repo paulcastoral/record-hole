@@ -323,7 +323,7 @@
   <div class="prow">
     <img id="pThumb" alt="">
     <div class="pinfo"><b id="pTitle"></b><span id="pSub"></span><span id="pTrack" class="mono"></span></div>
-    <div class="pctl"><button id="pPrev" class="ghost" title="Previous">⏮</button><button id="pPlay" class="pp" title="Play/pause">❚❚</button><button id="pNext" class="ghost" title="Next">⏭</button><button id="pSmart" class="ghost" title="Smart shuffle: next plays something similar">✦</button>
+    <div class="pctl"><button id="pPrev" class="ghost" title="Previous"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M6 5h2.4v14H6zM20 5.6v12.8L9.5 12z"/></svg></button><button id="pPlay" class="pp" title="Play/pause"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/></svg></button><button id="pNext" class="ghost" title="Next"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M15.6 5H18v14h-2.4zM4 5.6v12.8L14.5 12z"/></svg></button><button id="pSmart" class="ghost" title="Smart shuffle: next plays something similar">✦</button>
       <button id="pPitchBtn" class="ghost" title="Pitch / tempo control">±</button></div>
     <button id="pClose" class="ghost" title="Close">✕</button>
   </div>
@@ -348,7 +348,7 @@
     </div>
     <div id="pNote" class="hint pnote"></div>
   </div>
-  <div class="pbar"><span id="pCur" class="mono">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0"><span id="pDur" class="mono">0:00</span></div>
+  <div class="pbar"><span id="pCur" class="mono">0:00</span><input type="range" id="pSeek" min="0" max="1000" value="0"><span id="pDur" class="mono">0:00</span><span id="pUpNext" class="upnext"></span><span class="pvol"><button id="pVolIco" class="volico" title="Mute / unmute">🔊</button><input type="range" id="pVol" min="0" max="100" value="100" aria-label="Volume"></span></div>
  </div>
  <div id="pMedia" class="pmedia"><div id="ytHost"></div><audio id="pAudio"></audio><button id="pHideVid" class="hidevid" title="Tuck the video away; the music keeps playing">▾ Hide video</button></div>
 </div>

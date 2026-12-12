@@ -696,3 +696,19 @@ def test_digital_whole_record_breaks_out():
     assert c.post(f"/api/users/{uid}/digital/split-all").json()["records"] == 1
     rows = c.get(f"/api/users/{uid}/digital").json()
     assert len(rows) == n and all(r["status"] == "bought" and r["crates"] == [cid] for r in rows)
+
+
+def test_digital_reorder():
+    u = c.post("/api/users", json={"name": "RO", "token": "ro"}).json(); uid = u["id"]
+    wait(c.post(f"/api/users/{uid}/sync").json())
+    rid = fake_discogs.COLLECTION[0]
+    for pos in ("A1", "B1", "B2"):
+        c.post(f"/api/users/{uid}/digital", json={"release_id": rid, "track_position": pos, "track_title": pos, "track_artist": "X"})
+    ids = [i["item_id"] for i in c.get(f"/api/users/{uid}/digital").json()]
+    c.post(f"/api/users/{uid}/digital/order", json={"item_ids": ids[::-1]})
+    assert [i["item_id"] for i in c.get(f"/api/users/{uid}/digital").json()] == ids[::-1]
+    cid = c.post(f"/api/users/{uid}/dcrates", json={"name": "Set"}).json()["id"]
+    c.post(f"/api/users/{uid}/dcrates/{cid}/items", json={"item_ids": ids})
+    c.post(f"/api/users/{uid}/digital/order", json={"item_ids": [ids[2], ids[0], ids[1]], "crate_id": cid})
+    got = sorted(c.get(f"/api/users/{uid}/digital").json(), key=lambda i: i["crate_pos"][str(cid)])
+    assert [i["item_id"] for i in got] == [ids[2], ids[0], ids[1]]

@@ -552,6 +552,7 @@ function tracksHTML(r) {
     return `<div class="trk ${now ? "playing" : ""}" data-act="track" data-pos="${esc(t.position)}" title="${srcTip(t)}">
       ${srcIcon(t)}<span class="pos">${esc(t.position)}</span>
       <span class="tt">${t.artist ? `<i>${esc(t.artist)} – </i>` : ""}${esc(t.title)}</span>${keyed(t, r.id, true)}<span class="dur">${esc(t.duration || "")}</span>
+      <button class="dg" data-act="tnext" data-pos="${esc(t.position)}" title="Play next, without stopping what's playing">${QNEXT}</button>
       <button class="dg" data-act="tset" data-pos="${esc(t.position)}" title="Add this track to a set">＋</button>
       <button class="dg ${saved ? "on" : ""}" data-act="dtrack" data-pos="${esc(t.position)}" title="${saved ? "In your digital crate" : "Save this track to your digital crate"}">${USB}</button></div>`;
   }).join("");
@@ -643,6 +644,7 @@ function wireCards(container, list) {
     const isR = cardEl.classList.contains("rcard");
     if (act === "open") return openRecord(r, state.collCache?.some(x => x.id === r.id) ? "collection" : state.wants.has(r.id) ? "want" : "search");
     try {
+      if (act === "tnext") { e.stopPropagation(); return queueNext(r, btn.dataset.pos); }
       if (act === "dtrack") {
         e.stopPropagation();
         const t = r.tracklist.find(t => t.position === btn.dataset.pos);
@@ -823,6 +825,7 @@ $("#recModal").onclick = async e => {
       case "track": return playTrack(r, t);
       case "moretracks": case "loadtracks": return renderRecord();
       case "tset": e.stopPropagation(); return openSetModal(r, t.position);
+      case "tnext": e.stopPropagation(); return queueNext(r, t.position);
       case "dtrack": e.stopPropagation(); await toggleDigital(r, t.position, t.title, t.artist || ""); return renderRecord();
       case "drec": await toggleDigital(r); return renderRecord();
       case "play": return play(r);
@@ -997,7 +1000,7 @@ function renderSet() {
     ${n ? `<div class="deckstrip">
       ${deckCard(s.items[d], "On the deck")}
       <div class="into ${tr.warn ? "warn" : ""}"><h5>Into the next track</h5><b>${esc(tr.head)}</b><span>${esc(tr.sub || "")}</span>
-        <div class="row" style="justify-content:center"><button class="ghost sm" id="dPrev">⏮</button><button class="pp" id="dPlay">${playingHere ? "❚❚" : "▶"}</button><button class="ghost sm" id="dNext">⏭</button></div></div>
+        <div class="row" style="justify-content:center"><button class="ghost sm" id="dPrev">${ICO.prev}</button><button class="pp" id="dPlay">${playingHere ? ICO.pause : ICO.play}</button><button class="ghost sm" id="dNext">${ICO.next}</button></div></div>
       ${deckCard(s.items[d + 1], "Next", true)}
     </div>
     <div class="timeline">${segs}</div>` : ""}
@@ -1351,7 +1354,7 @@ async function renderPlayer() {
   updatePitchUI();
   $("#pTrack").textContent = [player.smart && player.smartWhy ? `✦ ${player.smartWhy}` : "", `Track ${player.i + 1} of ${player.queue.length}${t?.duration ? ` (${t.duration})` : ""}`, r.year, r.label, q.via].filter(Boolean).join(" · ") + where;
   if (q.pos) { player.track = q.pos; $$(`.rcard[data-id="${r.id}"] .trk[data-pos="${CSS.escape(q.pos)}"], #recBody .trk[data-pos="${CSS.escape(q.pos)}"]`).forEach(x => x.classList.add("playing")); }
-  $("#pPlay").textContent = "❚❚";
+  $("#pPlay").innerHTML = ICO.pause;
   const tuck = document.body.classList.contains("docked") && innerWidth < 1200 && !player.forceVideo;   // iPad: keep the video off the pop-up
   if (q.url || ((player.deck || ((listenSrc() === "ytaudio" || tuck) && !player.forceVideo)) && q.id)) {
     const src = q.url || `/api/stream/${q.id}`;
@@ -1374,12 +1377,12 @@ async function renderPlayer() {
     if (!yt) {
       yt = new YT.Player("ytHost", { host: "https://www.youtube-nocookie.com", videoId: q.id,
         playerVars: { autoplay: 1, playsinline: 1, rel: 0, start: startAt },
-        events: { onReady: e => { if (player.mode !== "yt") e.target.stopVideo(); },
+        events: { onReady: e => { e.target.setVolume(player.vol); if (player.mode !== "yt") e.target.stopVideo(); },
                   onStateChange: e => {
           if (player.mode !== "yt") { if (e.data === YT.PlayerState.PLAYING || e.data === YT.PlayerState.BUFFERING) e.target.stopVideo(); return; }
           if (e.data === YT.PlayerState.ENDED) step(1);
-          if (e.data === YT.PlayerState.PLAYING) $("#pPlay").textContent = "❚❚";
-          if (e.data === YT.PlayerState.PAUSED) $("#pPlay").textContent = "▶";
+          if (e.data === YT.PlayerState.PLAYING) $("#pPlay").innerHTML = ICO.pause;
+          if (e.data === YT.PlayerState.PAUSED) $("#pPlay").innerHTML = ICO.play;
         } } });
     } else yt.loadVideoById({ videoId: q.id, startSeconds: startAt });
   } else {   // API blocked: plain embed (no progress bar)
@@ -1408,9 +1411,10 @@ function similarity(a, b) {
 }
 function audioPos() { return player.mode === "audio" ? audio().currentTime : (yt?.getCurrentTime ? yt.getCurrentTime() : 0); }
 function smartPool() {
+  // what you're playing through, else your current dig, else your collection + wantlist (so ✦ works from any page)
   if (player.records.length) return player.records;
-  if (state.view === "dig" && typeof visibleResults === "function") return visibleResults();
-  return [];
+  if (state.dig?.results?.length) return typeof visibleResults === "function" && state.view === "dig" ? visibleResults() : state.dig.results;
+  return [...(state.collCache || []), ...(state.wantCache || [])];
 }
 function smartNext() {
   const cur = player.rec; const pool = smartPool().filter(r => r.id !== cur?.id);
@@ -1432,7 +1436,35 @@ $("#pSmart").onclick = () => {
 };
 player.smart = store.get("smart", false); $("#pSmart").classList.toggle("on", player.smart);
 
+// ---- Play next: queue tracks without interrupting; afterwards pick up where you were
+player.upnext = [];
+async function queueNext(r, pos) {
+  if ($("#player").classList.contains("hidden") || !player.rec) {
+    if (!r.tracklist?.length) { try { Object.assign(r, await api(`/api/users/${state.uid}/release/${r.id}`)); } catch {} }
+    const t = (r.tracklist || []).find(x => x.position === pos);
+    return t ? playTrack(r, t) : play(r);
+  }
+  player.upnext.push({ r, pos });
+  const t = (r.tracklist || []).find(x => x.position === pos);
+  toast(`Up next: ${t?.title || r.title}${player.upnext.length > 1 ? ` (${player.upnext.length} queued)` : ""}`);
+  renderNowLine();
+}
+function toast(msg) {
+  let el = $("#toast"); if (!el) { el = document.createElement("div"); el.id = "toast"; el.className = "toast"; document.body.appendChild(el); }
+  el.textContent = msg; el.classList.add("on"); clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove("on"), 2200);
+}
+function renderNowLine() { const n = player.upnext[0]; $("#pUpNext").textContent = n ? `Up next: ${((n.r.tracklist || []).find(x => x.position === n.pos)?.title) || n.r.title}${player.upnext.length > 1 ? ` +${player.upnext.length - 1}` : ""}` : ""; }
+function playQueued() {
+  const n = player.upnext.shift(); renderNowLine();
+  if (!player.resume) player.resume = { rec: player.rec, i: player.i, queue: player.queue, records: player.records, ri: player.ri, track: player.track, setMode: player.setMode };
+  const r = n.r; player.rec = r; player.track = n.pos;
+  const go = () => { player.queue = trackQueue({ ...r, onlyPos: [n.pos] }); player.i = 0; renderPlayer(); };
+  if (!r.tracklist?.length) api(`/api/users/${state.uid}/release/${r.id}`).then(f => { Object.assign(r, f); go(); }).catch(go); else go();
+}
+
 function step(d) {
+  if (d > 0 && player.upnext?.length) return playQueued();
+  if (d > 0 && player.resume) { Object.assign(player, player.resume); player.resume = null; }
   if (player.smart && !player.setMode) {
     if (d > 0 && smartNext()) return;
     if (d < 0 && player.hist?.length && audioPos() < 4) { const back = player.hist.pop(); player.smartWhy = ""; play(back, null, true); return; }
@@ -1449,7 +1481,7 @@ audio().onended = () => step(1);
 $("#pNext").onclick = () => step(1);
 $("#pPrev").onclick = () => step(-1);
 $("#pPlay").onclick = () => {
-  if (player.mode === "audio") { audio().paused ? audio().play() : audio().pause(); $("#pPlay").textContent = audio().paused ? "▶" : "❚❚"; }
+  if (player.mode === "audio") { audio().paused ? audio().play() : audio().pause(); $("#pPlay").innerHTML = audio().paused ? ICO.play : ICO.pause; }
   else if (yt?.getPlayerState) { yt.getPlayerState() === YT.PlayerState.PLAYING ? yt.pauseVideo() : yt.playVideo(); }
 };
 let seeking = false;
@@ -1591,6 +1623,20 @@ $$(".ppre").forEach(b => b.onclick = () => {
 });
 $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; applyPitch(); };
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
+// ---- volume (both players, YouTube and the audio stream)
+player.vol = store.get("vol", 100);
+function applyVol() {
+  const v = player.vol;
+  try { audio().volume = v / 100; } catch {}
+  try { yt?.setVolume?.(v); } catch {}
+  $("#pVol").value = v; $("#pVol").style.setProperty("--vp", v + "%");
+  $("#pVolIco").textContent = v === 0 ? "🔇" : v < 40 ? "🔈" : v < 75 ? "🔉" : "🔊";
+}
+$("#pVol").oninput = e => { player.vol = +e.target.value; store.set("vol", player.vol); applyVol(); };
+$("#pVolIco").onclick = () => { player.vol = player.vol ? 0 : (store.get("volPrev", 80) || 80); if (player.vol) store.set("vol", player.vol); applyVol(); };
+$("#pVol").addEventListener("change", () => player.vol && store.set("volPrev", player.vol));
+applyVol();
+
 // One tap on the BPM readout: analyze this track's audio and fill in BPM + key. "edit" opens the full BPM & KEY dialog.
 $("#pBpmBox").onclick = async e => {
   if (e.target.closest("#pBpmEdit")) { e.stopPropagation(); return $("#pBpmEdit").onclick(); }
@@ -1758,7 +1804,7 @@ $("#dcBar").onclick = async e => {
   if (b.hasAttribute("data-dcren")) { const name = prompt("Rename crate:", sel.name); if (name?.trim()) { await api(`/api/users/${state.uid}/dcrates/${sel.id}`, { method: "PATCH", body: { name } }); await loadCrates(); renderDigital(); } return; }
   if (b.hasAttribute("data-dcdel")) { if (confirm(`Delete the crate “${sel.name}”? The tracks stay in your Digital Crates.`)) { await api(`/api/users/${state.uid}/dcrates/${sel.id}`, { method: "DELETE" }); dcSel = null; await loadCrates(); renderDigital(); } return; }
   if (b.hasAttribute("data-dcplay")) {
-    const items = digitalItems.filter(d => d.crates?.includes(sel.id));
+    const items = scopeItems();
     playAll(items.map(d => ({ ...d, onlyPos: d.track_position ? [d.track_position] : null })));
   }
 };
@@ -1778,13 +1824,55 @@ function crateMenu(anchor, d) {
   m.onclick = async e => { if (e.target.closest("[data-mnew]")) { m.remove(); const c = await newCrate(d.item_id); if (c) { await loadCrates(); await loadDigital(false); } } };
   setTimeout(() => document.addEventListener("click", function off(ev) { if (!m.contains(ev.target)) { m.remove(); document.removeEventListener("click", off); } }), 0);
 }
+// items in the current scope (a crate in its playlist order, or everything in your order)
+function scopeItems() {
+  if (!dcSel) return digitalItems;
+  const k = String(dcSel);
+  return digitalItems.filter(d => d.crates?.includes(dcSel)).sort((a, b) => (a.crate_pos?.[k] ?? 0) - (b.crate_pos?.[k] ?? 0));
+}
+async function saveOrder(visibleIds) {
+  // keep hidden (filtered-out) items where they are; the visible ones take their slots in the new order
+  const scope = scopeItems().map(d => d.item_id), vis = new Set(visibleIds);
+  let k = 0; const order = scope.map(id => vis.has(id) ? visibleIds[k++] : id);
+  if (dcSel) order.forEach((id, i) => { const d = digitalItems.find(x => x.item_id === id); if (d) d.crate_pos = { ...d.crate_pos, [dcSel]: i }; });
+  else digitalItems.sort((a, b) => order.indexOf(a.item_id) - order.indexOf(b.item_id));
+  await api(`/api/users/${state.uid}/digital/order`, { method: "POST", body: { item_ids: order, crate_id: dcSel || null } });
+}
+// touch or mouse: grab ⋮⋮ and slide the row up or down
+$("#digitalList").addEventListener("pointerdown", e => {
+  const h = e.target.closest(".dhandle"); if (!h) return;
+  e.preventDefault();
+  const row = h.closest(".drow"), box = $("#digitalList"), rows = [...box.querySelectorAll(".drow")];
+  const y0 = e.clientY, h0 = row.getBoundingClientRect().height;
+  let idx = rows.indexOf(row), start = idx;
+  row.classList.add("dragging"); h.setPointerCapture(e.pointerId);
+  const move = ev => {
+    const dy = ev.clientY - y0;
+    row.style.transform = `translateY(${dy}px)`;
+    const target = Math.max(0, Math.min(rows.length - 1, start + Math.round(dy / h0)));
+    if (target !== idx) {
+      idx = target;
+      rows.forEach((r, i) => { if (r === row) return; const shift = (i > start && i <= idx) ? -h0 : (i < start && i >= idx) ? h0 : 0; r.style.transform = shift ? `translateY(${shift}px)` : ""; });
+    }
+    const R = box.getBoundingClientRect();   // nudge the page when dragging near the edges
+    if (ev.clientY > innerHeight - 60) scrollBy(0, 12); else if (ev.clientY < 90) scrollBy(0, -12);
+  };
+  const up = async () => {
+    h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up); h.removeEventListener("pointercancel", up);
+    rows.forEach(r => r.style.transform = ""); row.classList.remove("dragging");
+    if (idx === start) return;
+    const ids = rows.map(r => +r.dataset.item); const [m] = ids.splice(start, 1); ids.splice(idx, 0, m);
+    await saveOrder(ids); renderDigital();
+  };
+  h.addEventListener("pointermove", move); h.addEventListener("pointerup", up); h.addEventListener("pointercancel", up);
+});
 function renderDigital() {
   renderCrateBar();
   const wholes = digitalItems.filter(d => !d.track_position).length;
   $("#dcWhole").innerHTML = wholes ? `${wholes} whole record${wholes > 1 ? "s" : ""} from before. <button class="ghost sm" id="dcSplitAll">Break ${wholes > 1 ? "them all" : "it"} out into tracks</button>` : "";
   $("#dcWhole").classList.toggle("hidden", !wholes);
   const f = $("#digFilter").value.toLowerCase();
-  const list = digitalItems.filter(d => (digSt === "all" || d.status === digSt) && (!dcSel || d.crates?.includes(dcSel)) &&
+  const list = scopeItems().filter(d => (digSt === "all" || d.status === digSt) &&
     (!f || [d.artist, d.title, d.track_title, d.track_artist, d.label].join(" ").toLowerCase().includes(f)));
   $("#digitalList").innerHTML = list.length ? list.map(d => {
     const who = d.track_artist || d.artist || "";
@@ -1792,6 +1880,7 @@ function renderDigital() {
     const q = encodeURIComponent(`${who} ${what}`.replace(/\(\d+\)/g, "").trim());
     const cn = (d.crates || []).map(id => dcrates.find(c => c.id === id)?.name).filter(Boolean);
     return `<div class="drow ${d.status === "bought" ? "bought" : ""}" data-item="${d.item_id}">
+      <span class="dhandle" title="Drag to reorder">⋮⋮</span>
       <button data-a="crate" class="dcadd ${cn.length ? "on" : ""}" title="${cn.length ? "In crates: " + esc(cn.join(", ")) + " · tap to change" : "Add to a crate"}">+C</button>
       ${thumbOr(d.thumb, d.label)}
       <div class="main"><b>${d.track_position ? `${esc(d.track_position)} · ${esc(d.track_title)}` : `${esc(d.title)} <span>(whole record)</span>`}</b>
@@ -2150,6 +2239,13 @@ async function metaChanged() {
 
 // ---------------------------------------------------------------- settings
 const KEYI = `<svg class="keyi" viewBox="0 0 24 12" width="1.5em" height=".75em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="3.6"/><path d="M8.6 6H22M18 6v3.6M21.4 6v2.6"/></svg>`;
+const QNEXT = `<svg viewBox="0 0 24 24" width="1.05em" height="1.05em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12M3 11h8M3 16h6"/><path d="M15 12v8M11.5 16.5 15 20l3.5-3.5"/></svg>`;
+const ICO = {
+  prev: `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M6 5h2.4v14H6zM20 5.6v12.8L9.5 12z"/></svg>`,
+  next: `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M15.6 5H18v14h-2.4zM4 5.6v12.8L14.5 12z"/></svg>`,
+  play: `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15L19.5 12z"/></svg>`,
+  pause: `<svg viewBox="0 0 24 24" width="1em" height="1em" fill="currentColor" aria-hidden="true"><path d="M6.5 4.5h4v15h-4zM13.5 4.5h4v15h-4z"/></svg>`,
+};
 const CRATEI = `<svg viewBox="0 0 24 20" width="1.15em" height=".95em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-.12em"><path d="M2 6h20v12H2z"/><path d="M2 10.5h20M2 14.5h20M6 6V3h12v3"/></svg>`;
 const USB = `<svg class="usbi" viewBox="0 0 24 24" width="1.05em" height="1.05em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5v14"/><path d="M9.6 6 12 3.5 14.4 6"/><path d="M12 13.5 7 10.5V8.6"/><circle cx="7" cy="7.4" r="1.3" fill="currentColor"/><path d="M12 15.5l5-3v-2.3"/><rect x="15.8" y="7.8" width="2.4" height="2.4" fill="currentColor" stroke="none"/><circle cx="12" cy="19.2" r="2" fill="currentColor" stroke="none"/></svg>`;
 // ---- cover close-up: every photo Discogs has for the release

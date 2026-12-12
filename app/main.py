@@ -944,11 +944,13 @@ class DigitalItem(BaseModel):
 
 @app.get("/api/users/{uid}/digital")
 def digital_list(uid: int):
-    rows = db.q("SELECT * FROM digital WHERE user_id=? ORDER BY created_at DESC", (uid,))
-    mem = {}
-    for m in db.q("SELECT ci.crate_id, ci.item_id FROM dcrate_items ci JOIN dcrates c ON c.id=ci.crate_id WHERE c.user_id=?", (uid,)):
+    # your own order (drag to reorder); new saves land on top
+    rows = db.q("SELECT * FROM digital WHERE user_id=? ORDER BY COALESCE(sort, -created_at)", (uid,))
+    mem, cpos = {}, {}
+    for m in db.q("SELECT ci.crate_id, ci.item_id, COALESCE(ci.pos, ci.added_at) p FROM dcrate_items ci JOIN dcrates c ON c.id=ci.crate_id WHERE c.user_id=?", (uid,)):
         mem.setdefault(m["item_id"], []).append(m["crate_id"])
-    return [{**json.loads(r["summary"] or "{}"), "id": r["release_id"], "item_id": r["id"], "crates": mem.get(r["id"], []),
+        cpos.setdefault(m["item_id"], {})[str(m["crate_id"])] = m["p"]
+    return [{**json.loads(r["summary"] or "{}"), "id": r["release_id"], "item_id": r["id"], "crates": mem.get(r["id"], []), "crate_pos": cpos.get(r["id"], {}),
              "track_position": r["track_position"], "track_title": r["track_title"],
              "track_artist": r["track_artist"], "status": r["status"], "saved_at": r["created_at"], "whole": bool(r["whole"]),
              "slsk": {"user": r["slsk_user"], "name": r["slsk_name"], "state": r["slsk_state"],
@@ -971,7 +973,7 @@ def break_out(uid, release_id, status="want", crates=()):
               now - n * 0.001, json.dumps(lean)))
         if crates:
             iid = db.q1("SELECT id FROM digital WHERE user_id=? AND release_id=? AND track_position=?", (uid, release_id, t["position"]))["id"]
-            db.xmany("INSERT OR IGNORE INTO dcrate_items VALUES (?,?,?)", [(c, iid, now) for c in crates])
+            db.xmany("INSERT OR IGNORE INTO dcrate_items(crate_id, item_id, added_at) VALUES (?,?,?)", [(c, iid, now) for c in crates])
     return len(tracks)
 
 
@@ -1056,6 +1058,22 @@ def dcrates_delete(uid: int, cid: int):
     return {"ok": True}
 
 
+class DigitalOrder(BaseModel):
+    item_ids: list[int]
+    crate_id: int | None = None
+
+
+@app.post("/api/users/{uid}/digital/order")
+def digital_order(uid: int, body: DigitalOrder):
+    """Save a new order: for one crate (its playlist order) or for the whole Digital Crates list."""
+    if body.crate_id:
+        _crate(uid, body.crate_id)
+        db.xmany("UPDATE dcrate_items SET pos=? WHERE crate_id=? AND item_id=?", [(i, body.crate_id, iid) for i, iid in enumerate(body.item_ids)])
+    else:
+        db.xmany("UPDATE digital SET sort=? WHERE user_id=? AND id=?", [(-1e9 + i, uid, iid) for i, iid in enumerate(body.item_ids)])
+    return {"ok": True}
+
+
 class CrateItems(BaseModel):
     item_ids: list[int]
     on: bool = True
@@ -1067,7 +1085,7 @@ def dcrates_items(uid: int, cid: int, body: CrateItems):
     mine = {r["id"] for r in db.q("SELECT id FROM digital WHERE user_id=?", (uid,))}
     ids = [i for i in body.item_ids if i in mine]
     if body.on:
-        db.xmany("INSERT OR IGNORE INTO dcrate_items VALUES (?,?,?)", [(cid, i, time.time()) for i in ids])
+        db.xmany("INSERT OR IGNORE INTO dcrate_items(crate_id, item_id, added_at) VALUES (?,?,?)", [(cid, i, time.time()) for i in ids])
     else:
         db.xmany("DELETE FROM dcrate_items WHERE crate_id=? AND item_id=?", [(cid, i) for i in ids])
     return {"ok": True}
