@@ -1113,3 +1113,16 @@ button.pbpm:disabled { cursor: default; opacity: .6; }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 .pctl button svg, .pp svg { display: block; margin: auto; }
 nav button { white-space: nowrap; }
+/* iPad portrait: keep every header button on screen */
+@media (max-width: 1180px) and (min-width: 721px) {
+  header { gap: 8px !important; padding-left: 14px !important; padding-right: 14px !important; }
+  header nav { gap: 0 !important; }
+  header nav button { padding-left: 8px !important; padding-right: 8px !important; }
+  header #gSearch { width: auto !important; min-width: 90px !important; flex: 1 1 90px; }
+}
+@media (max-width: 1180px) and (min-width: 721px) { header .navarrows { margin-left: 4px !important; } }
+@media (max-width: 900px) and (min-width: 721px) {
+  header { flex-wrap: wrap; }
+  header .who { margin-left: auto; }
+  header #gSearch { order: 5; flex: 1 1 100%; }
+}

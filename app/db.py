@@ -123,17 +123,22 @@ def q1(sql, args=()):
 
 def x(sql, args=()):
     with _lock:
-        c = conn()
-        cur = c.execute(sql, args)
-        c.commit()
-        return cur.lastrowid
+        with conn() as c:            # commits, or rolls back if it fails
+            return c.execute(sql, args).lastrowid
 
 
 def xmany(sql, rows):
     with _lock:
-        c = conn()
-        c.executemany(sql, rows)
-        c.commit()
+        with conn() as c:
+            c.executemany(sql, rows)
+
+
+def replace_rows(delete_sql, args, insert_sql, rows):
+    """Swap a user's rows in one go: if the insert fails, the old rows stay."""
+    with _lock:
+        with conn() as c:
+            c.execute(delete_sql, args)
+            c.executemany(insert_sql, rows)
 
 
 def cache_get(key, ttl=None):

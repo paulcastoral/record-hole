@@ -2,7 +2,6 @@
 import csv
 import io
 import json
-import math
 import os
 import random
 import re
@@ -10,10 +9,11 @@ import threading
 import time
 import traceback
 import uuid
+from urllib.parse import quote
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -27,9 +27,19 @@ STATIC = os.path.join(os.path.dirname(__file__), "static")
 JOBS = {}
 
 
+@app.exception_handler(DiscogsError)
+@app.exception_handler(httpx.HTTPError)
+def upstream_error(request: Request, e: Exception):
+    """Say what went wrong with Discogs instead of a bare 'Internal Server Error'."""
+    return JSONResponse({"detail": str(e) if isinstance(e, DiscogsError) else f"Couldn't reach a service this needs ({type(e).__name__})."}, 502)
+
+
 def run_job(fn):
+    for k, j in list(JOBS.items()):          # forget results nobody will ask for again
+        if j["status"] != "running" and time.time() - j["at"] > 3600:
+            JOBS.pop(k, None)
     jid = uuid.uuid4().hex[:10]
-    job = {"id": jid, "status": "running", "progress": 0.0, "message": "Starting", "result": None, "error": None}
+    job = {"id": jid, "status": "running", "progress": 0.0, "message": "Starting", "result": None, "error": None, "at": time.time()}
     JOBS[jid] = job
 
     def progress(p, m):
@@ -186,10 +196,11 @@ def clear_dismissed(uid: int):
 
 @app.delete("/api/users/{uid}")
 def delete_user(uid: int):
-    for t in ("items", "folders", "found", "dismissed", "digs", "digital", "shown"):
+    for t in ("items", "folders", "found", "dismissed", "digs", "digital", "shown", "user_prefs"):
         db.x(f"DELETE FROM {t} WHERE user_id=?", (uid,))
-    for s in db.q("SELECT id FROM sets WHERE user_id=?", (uid,)):
-        db.x("DELETE FROM set_items WHERE set_id=?", (s["id"],))
+    db.x("DELETE FROM dcrate_items WHERE crate_id IN (SELECT id FROM dcrates WHERE user_id=?)", (uid,))
+    db.x("DELETE FROM dcrates WHERE user_id=?", (uid,))
+    db.x("DELETE FROM set_items WHERE set_id IN (SELECT id FROM sets WHERE user_id=?)", (uid,))
     db.x("DELETE FROM sets WHERE user_id=?", (uid,))
     db.x("DELETE FROM users WHERE id=?", (uid,))
     return {"ok": True}
@@ -231,8 +242,8 @@ GENRES = {"electronic", "funk / soul", "funk", "soul", "jazz", "rock", "pop", "h
           "folk, world, & country", "classical", "stage & screen", "children's", "non-music", "brass & military"}
 STYLES = {"disco", "boogie", "house", "deep house", "garage house", "chicago house", "acid house", "techno", "detroit techno",
           "electro", "italo-disco", "italo disco", "synth-pop", "new wave", "post-punk", "funk", "p.funk", "soul", "rhythm & blues",
-          "gospel", "jazz-funk", "soul-jazz", "fusion", "latin jazz", "bossa nova", "samba", "salsa", "afrobeat", "afrobeat",
-          "highlife", "reggae", "dub", "dancehall", "lovers rock", "ska", "rocksteady", "hip hop", "boom bap", "breaks",
+          "gospel", "jazz-funk", "soul-jazz", "fusion", "latin jazz", "bossa nova", "samba", "salsa", "afrobeat",
+          "highlife", "reggae", "dub", "dancehall", "lovers rock", "ska", "rocksteady", "boom bap", "breaks",
           "breakbeat", "downtempo", "ambient", "balearic", "leftfield", "nu-disco", "disco polo", "euro house", "hi nrg",
           "freestyle", "new jack swing", "contemporary r&b", "swing", "big band", "easy listening", "lounge", "exotica",
           "psychedelic rock", "garage rock", "rock & roll", "rockabilly", "doo wop", "surf", "country", "bluegrass",
@@ -244,14 +255,15 @@ def kw_terms(kw):
     """'holiday + christmas + disco' -> words to search (any of them) and styles/genres the records must have."""
     words, styles, genres = [], [], []
     for part in [p.strip() for p in re.split(r"\s*\+\s*", kw or "") if p.strip()]:
-        low = part.lower()
+        low = part.lower().replace("’", "'")
         if low in STYLES and low not in ("holiday",):
-            styles.append(next((s for s in STYLE_NAMES if s.lower() == low), part.title()))
+            styles.append(next((s for s in STYLE_NAMES if s.lower().replace("-", " ") == low.replace("-", " ")), part.title()))
         elif low in GENRES:
-            genres.append(part.title() if low != "funk / soul" else "Funk / Soul")
+            genres.append("Children's" if low == "children's" else part.title())
         else:
             words.append(part)
-    return words or [kw], styles, genres
+    # only styles ("disco + funk"): "" means browse those styles, not search for the literal text
+    return words or ([""] if styles or genres else [kw]), styles, genres
 
 
 STYLE_NAMES = ["Disco", "Boogie", "House", "Deep House", "Garage House", "Chicago House", "Acid House", "Techno", "Detroit Techno",
@@ -299,9 +311,9 @@ def keyword_hits(d, kw, vinyl=True, pages=4):
     words, styles, genres = kw_terms(kw)
     per = max(1, pages // len(words)) if len(words) > 1 else pages
     for word in words:
-      for field in ("q", "track"):
+      for field in ("q", "track") if word else ("q",):
         for page in range(1, per + 1):
-            params = {field: word, "type": "release", "per_page": 100, "page": page}
+            params = {"type": "release", "per_page": 100, "page": page, **({field: word} if word else {})}
             if vinyl:
                 params["format"] = "Vinyl"
             for s in styles[:1]:
@@ -496,7 +508,7 @@ def start_dig(uid: int, body: DigReq):
             exclude |= owned_ids(uid) | {r["release_id"] for r in db.q("SELECT release_id FROM found WHERE user_id=?", (uid,))}
         if body.skip_seen:
             exclude |= {r["release_id"] for r in db.q("SELECT release_id FROM shown WHERE user_id=?", (uid,))}
-        if body.crate != "me" or body.base.startswith(("artist:", "label:")):
+        if body.crate != "me" or body.base.startswith(("artist:", "label:", "release:")):
             exclude |= set(ids)
         keys, own_artists, own_labels = set(), set(), set()
         for rid in owned_ids(uid):
@@ -614,6 +626,8 @@ class DigPatch(BaseModel):
 
 @app.patch("/api/digs/{did}")
 def rename_dig(did: int, body: DigPatch):
+    if not db.q1("SELECT 1 FROM digs WHERE id=?", (did,)):
+        raise HTTPException(404, "That dig was deleted")
     db.x("UPDATE digs SET name=? WHERE id=?", ((body.name or "").strip() or None, did))
     return dig_summary(db.q1("SELECT * FROM digs WHERE id=?", (did,)))
 
@@ -1166,16 +1180,18 @@ def digital_audio(uid: int, item_id: int):
     from fastapi.responses import FileResponse
     from . import youtube
     r, artist, title = _digital_item(uid, item_id)
-    vid = None
+    vid = dur = None
     rel = rel_for(r["release_id"])
     if rel and r["track_title"]:
         s = engine.summarize(rel)
-        t = next((t for t in s.get("tracklist") or [] if (t.get("position") == r["track_position"]) or
-                  engine._norm(t.get("title")) == engine._norm(r["track_title"])), None)
+        tl = s.get("tracklist") or []
+        t = next((t for t in tl if t.get("position") == r["track_position"]), None) or \
+            next((t for t in tl if engine._norm(t.get("title")) == engine._norm(r["track_title"])), None)
+        dur = (t or {}).get("duration")
         m = re.search(r"(?:v=|youtu\.be/)([\w-]{11})", (t or {}).get("video") or "")
         vid = m.group(1) if m else None
     if not vid:
-        hit = youtube.best_match(artist, title)
+        hit = youtube.best_match(artist, title, dur)      # same pick as the player
         vid = (hit or {}).get("id")
     if not vid:
         raise HTTPException(404, "Couldn't find this track on YouTube.")
@@ -1241,8 +1257,12 @@ def slsk_refresh(uid: int):
     for r in rows:
         try:
             state, pct = slsk.status(cfg, r["slsk_user"], r["slsk_file"])
-        except slsk.SlskError:
-            break
+        except slsk.SlskError as e:
+            if e.status is None or e.status in (401, 403):
+                break                        # slskd itself is unreachable or refusing us
+            continue
+        if state == "gone" and time.time() - float(r["slsk_at"] or 0) < 60:
+            continue                         # just sent: slskd may not list it yet
         if state:
             db.x("UPDATE digital SET slsk_state=?, slsk_pct=? WHERE id=?", (state, str(pct or 0), r["id"]))
             if state == "done" and cfg.get("auto_got"):
@@ -1262,7 +1282,7 @@ def slsk_auto(uid: int, body: SlskAuto):
     cfg = slsk.get_cfg(uid)
     if not cfg.get("url"):
         raise HTTPException(400, "Set up Soulseek first (Digital crate → ⇣ Set up Soulseek).")
-    rows = db.q("SELECT id FROM digital WHERE user_id=? AND status='want' AND slsk_user IS NULL", (uid,))
+    rows = db.q("SELECT id FROM digital WHERE user_id=? AND status='want' AND (slsk_user IS NULL OR slsk_state='failed')", (uid,))
     ids = [r["id"] for r in rows if not body.item_ids or r["id"] in body.item_ids]
 
     def work(progress):
@@ -1275,10 +1295,14 @@ def slsk_auto(uid: int, body: SlskAuto):
                 res = slsk.search(cfg, f"{artist} {title}", artist, title, timeout_s=15)
             except slsk.SlskError as e:
                 skipped.append({"label": label, "why": str(e)}); continue
-            best = next((x for x in res if x["match"] >= 0.75), None)
+            best = next((x for x in res if x["match"] >= 0.75 and      # a retry goes to someone else
+                         (x["username"], x["filename"]) != (r["slsk_user"], r["slsk_file"])), None)
             if not best:
                 skipped.append({"label": label, "why": "no confident match"}); continue
-            slsk_download(uid, iid, SlskGet(username=best["username"], files=[best]))
+            try:
+                slsk_download(uid, iid, SlskGet(username=best["username"], files=[best]))
+            except HTTPException as e:       # one refusal shouldn't stop the rest
+                skipped.append({"label": label, "why": e.detail}); continue
             sent.append({"label": label, "file": best["name"], "user": best["username"]})
         progress(1.0, f"Sent {len(sent)} of {len(ids)}")
         return {"sent": sent, "skipped": skipped}
@@ -1462,6 +1486,9 @@ def delete_set(sid: int):
 
 @app.post("/api/sets/{sid}/items")
 def add_set_item(sid: int, body: SetItem):
+    had = db.q1("SELECT track_position FROM set_items WHERE set_id=? AND release_id=?", (sid, body.release_id))
+    if had and not body.track_position:
+        return get_set(sid)                  # already in the set: keep the track you chose
     n = db.q1("SELECT COALESCE(MAX(sort), 0) + 1 n FROM set_items WHERE set_id=?", (sid,))["n"]
     db.x("INSERT INTO set_items(set_id, release_id, track_position, track_title, sort, summary, duration) "
          "VALUES (?,?,?,?,?,?,?) ON CONFLICT(set_id, release_id) DO UPDATE SET "
@@ -1469,9 +1496,9 @@ def add_set_item(sid: int, body: SetItem):
          (sid, body.release_id, body.track_position, body.track_title, n, None,
           _duration(body.release_id, body.track_position)))
     m = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (body.release_id, body.track_position))
-    if m:
+    if m or (had and had["track_position"] != body.track_position):      # a different track: don't keep the old one's BPM
         db.x("UPDATE set_items SET bpm=?, mkey=? WHERE set_id=? AND release_id=?",
-             (m["bpm"], m["mkey"], sid, body.release_id))
+             (m["bpm"] if m else None, m["mkey"] if m else None, sid, body.release_id))
     return get_set(sid)
 
 
@@ -1547,7 +1574,7 @@ def export_set(sid: int):
                     it.get("bpm"), it.get("key"), it.get("duration"), it.get("label"), it.get("catno"),
                     it.get("year"), "yes" if it.get("in_collection") else "to buy", it.get("uri")])
     return PlainTextResponse(buf.getvalue(), media_type="text/csv",
-                             headers={"Content-Disposition": f'attachment; filename="{s["name"]}.csv"'})
+                             headers={"Content-Disposition": f"attachment; filename=\"set.csv\"; filename*=UTF-8''{quote(s['name'], safe='')}.csv"})
 
 
 # ---------------------------------------------------------------- frontend

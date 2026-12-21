@@ -21,6 +21,8 @@ USER_AGENT = "recordhole/0.1 +local"
 RELEASE_TTL = 60 * 60 * 24 * 30   # release details rarely change
 LIST_TTL = 60 * 60 * 24 * 7       # label/artist discographies
 
+RETRY_WAIT = 1.5                  # seconds, grows with each retry
+
 # Tests swap this for an httpx.MockTransport.
 transport = None
 
@@ -82,7 +84,16 @@ class Discogs:
         for attempt in range(4):
             lim.wait()
             self.calls += 1
-            r = self.client.request(method, path, params=params)
+            try:
+                r = self.client.request(method, path, params=params)
+            except httpx.TransportError as e:      # timeout or dropped connection: one hiccup shouldn't sink a long sync
+                if attempt >= 2:
+                    raise DiscogsError(f"Couldn't reach Discogs ({type(e).__name__}). Try again in a minute.") from e
+                time.sleep(RETRY_WAIT * (attempt + 1))
+                continue
+            if r.status_code >= 500 and attempt < 2:
+                time.sleep(RETRY_WAIT * (attempt + 1))
+                continue
             if r.status_code == 429:
                 time.sleep(10 * (attempt + 1))
                 continue

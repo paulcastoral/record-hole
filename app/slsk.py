@@ -7,6 +7,7 @@ import json
 import os
 import re
 import time
+from urllib.parse import quote
 
 import httpx
 
@@ -20,7 +21,7 @@ DEFAULTS = {"url": "", "api_key": "", "formats": ["flac", "wav", "aiff", "mp3"],
 
 
 class SlskError(ValueError):
-    pass
+    status = None      # slskd's HTTP status, when it answered
 
 
 # ------------------------------------------------------------------ per-user settings
@@ -70,7 +71,9 @@ def _call(cfg, method, path, **kw):
     if r.status_code == 403:
         raise SlskError("slskd accepted the key but won't allow this (403): give the key role: readwrite in slskd.yml.")
     if r.status_code >= 400:
-        raise SlskError(f"slskd said {r.status_code}: {r.text[:160]}")
+        err = SlskError(f"slskd said {r.status_code}: {r.text[:160]}")
+        err.status = r.status_code
+        raise err
     return r.json() if r.content else {}
 
 
@@ -100,7 +103,18 @@ def search(cfg, query, artist="", title="", timeout_s=20, progress=lambda m: Non
         if st.get("isComplete"):
             break
         sleep(1.5)
+    else:
+        # slskd only hands over results once a search has ended, and a popular one can run on for minutes. Stop it, then collect.
+        _call(cfg, "PUT", f"/searches/{sid}")
+        for _ in range(8):
+            if _call(cfg, "GET", f"/searches/{sid}").get("isComplete"):
+                break
+            sleep(0.5)
     responses = _call(cfg, "GET", f"/searches/{sid}/responses")
+    try:
+        _call(cfg, "DELETE", f"/searches/{sid}")       # don't fill up slskd's search page
+    except SlskError:
+        pass
     return rank(cfg, responses, artist, title)
 
 
@@ -146,12 +160,17 @@ def rank(cfg, responses, artist="", title=""):
 
 def enqueue(cfg, username, files):
     """files: [{"filename", "size"}]"""
-    _call(cfg, "POST", f"/transfers/downloads/{username}", json=[{"filename": f["filename"], "size": f["size"]} for f in files])
+    _call(cfg, "POST", f"/transfers/downloads/{quote(username, safe='')}", json=[{"filename": f["filename"], "size": f["size"]} for f in files])
     return True
 
 
 def status(cfg, username, filename):
-    data = _call(cfg, "GET", f"/transfers/downloads/{username}")
+    try:
+        data = _call(cfg, "GET", f"/transfers/downloads/{quote(username, safe='')}")
+    except SlskError as e:
+        if e.status == 404:         # nothing from this user any more (cleared in slskd)
+            return "gone", None
+        raise
     for d in (data.get("directories") or []) if isinstance(data, dict) else []:
         for f in d.get("files") or []:
             if f.get("filename") == filename:
@@ -164,4 +183,4 @@ def status(cfg, username, filename):
                 if "InProgress" in state:
                     return "downloading", pct
                 return "queued", pct
-    return None, None
+    return "gone", None

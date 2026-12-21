@@ -136,11 +136,14 @@ def _lock_for(video_id):
         return _locks.setdefault(video_id, threading.Lock())
 
 
+UNFINISHED = (".part", ".ytdl", ".temp", ".tmp")     # yt-dlp's work files, not playable yet
+
+
 def cached_path(video_id):
     if not os.path.isdir(AUDIO_DIR):
         return None
     for f in os.listdir(AUDIO_DIR):
-        if f.startswith(video_id + ".") and not f.endswith(".part"):
+        if f.startswith(video_id + ".") and not f.endswith(UNFINISHED):
             return os.path.join(AUDIO_DIR, f)
     return None
 

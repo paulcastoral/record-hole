@@ -470,7 +470,9 @@ def test_audio_cache_ranges_prefetch_and_prune(monkeypatch, tmp_path):
         downloads.append(vid)
         gate.wait(2)
         p = os.path.join(dest, f"{vid}.m4a")
-        open(p, "wb").write(data)
+        with open(p + ".part", "wb") as f:       # like yt-dlp: only appears under its real name once it's complete
+            f.write(data)
+        os.replace(p + ".part", p)
         return p
     monkeypatch.setattr(youtube, "download_audio", fake_download)
     gate.set()

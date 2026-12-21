@@ -25,9 +25,8 @@ def sync_user(user, progress):
 
     progress(0.02, "Reading folders")
     folders = d.folders(uname)
-    db.x("DELETE FROM folders WHERE user_id=?", (user["id"],))
-    db.xmany("INSERT INTO folders VALUES (?,?,?,?)",
-             [(user["id"], f["id"], f["name"], f.get("count", 0)) for f in folders])
+    db.replace_rows("DELETE FROM folders WHERE user_id=?", (user["id"],), "INSERT INTO folders VALUES (?,?,?,?)",
+                    [(user["id"], f["id"], f["name"], f.get("count", 0)) for f in folders])
 
     rows = []
     progress(0.05, "Reading collection")
@@ -47,8 +46,7 @@ def sync_user(user, progress):
     if val:
         db.cache_put(f"value:{user['id']}", val)
 
-    db.x("DELETE FROM items WHERE user_id=?", (user["id"],))
-    db.xmany("INSERT OR REPLACE INTO items VALUES (?,?,?,?,?)", rows)
+    db.replace_rows("DELETE FROM items WHERE user_id=?", (user["id"],), "INSERT OR REPLACE INTO items VALUES (?,?,?,?,?)", rows)
 
     # Full details give us credits (remixers, engineers, players) and tracklists.
     ids = sorted({r[1] for r in rows})

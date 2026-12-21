@@ -31,9 +31,10 @@ function progressBar(el, p, msg) {
   $("span", el).textContent = msg;
 }
 
-async function pollJob(job, bar) {
+async function pollJob(job, bar, stale) {
   while (true) {
     const j = await api(`/api/jobs/${job.id}`);
+    if (stale?.()) return null;          // superseded: leave the bar to the newer job
     progressBar(bar, j.progress, j.message);
     if (j.status === "done") { if (bar) setTimeout(() => bar.classList.add("hidden"), 1200); return j.result; }
     if (j.status === "error") { progressBar(bar, 1, "⚠ " + j.error); throw new Error(j.error); }
@@ -75,11 +76,18 @@ function renderUserSel() {
 async function onUser() {
   state.slsk = null;
   store.set("uid", state.uid);
-  state.crate = "me"; state.base = "collection"; state.styleSel = {};
+  if (state.lastUid !== state.uid) {       // someone else: don't carry over the last person's set, dig or base
+    state.lastUid = state.uid;
+    state.setId = null; state.set = null; state.selRow = null; state.dig = null; dcSel = null;
+    $("#setDetail").innerHTML = ""; $("#setSide").classList.add("hidden"); $("#results").innerHTML = ""; $("#resStyles").innerHTML = ""; $("#basedOn").textContent = "";
+    state.crate = "me"; state.base = "collection"; resetNarrow();
+    $$("#baseSeg button").forEach(x => x.classList.toggle("on", x.dataset.base === "collection"));
+    $("#oneRow").classList.add("hidden"); $("#kwRow").classList.add("hidden");
+  }
   const u = state.users.find(u => u.id === state.uid);
   if (u && !u.last_sync) runSync();
   const wants = await api(`/api/users/${state.uid}/library?kind=want`);
-  state.wants = new Set(wants.map(w => w.id));
+  state.wants = new Set(wants.map(w => w.id)); state.wantCache = wants;
   state.digital = await api(`/api/users/${state.uid}/digital/keys`);
   await buildCrateSel();
   await refreshBase();
@@ -1065,12 +1073,12 @@ function wireSetTable() {
     state.selRow = id; $$("tr", tb).forEach(r => r.classList.toggle("sel", Number(r.dataset.id) === id));
     state.sideTab = "tracks"; renderSide();
   };
-  tb.onfocusin = async e => {   // lazily fetch tracklists
+  tb.addEventListener("focusin", async e => {   // lazily fetch tracklists
     const sel = e.target.closest("select[data-f=track]"); if (!sel || sel.options.length > 1) return;
     const id = Number(sel.closest("tr").dataset.id);
-    const it = s.items.find(x => x.id === id);
-    try { const full = await api(`/api/users/${state.uid}/release/${id}`); Object.assign(it, full); renderSet(); $(`tr[data-id="${id}"] select`).focus(); } catch {}
-  };
+    const it = s.items.find(x => x.id === id); if (it._asked) return; it._asked = true;
+    try { const full = await api(`/api/users/${state.uid}/release/${id}`); it.tracklist = full.tracklist; if (it.tracklist?.length) { renderSet(); $(`#setDetail tr[data-id="${id}"] select`)?.focus(); } } catch {}
+  });
   tb.onchange = async e => {
     const f = e.target.dataset.f; if (!f) return;
     const id = Number(e.target.closest("tr").dataset.id);
@@ -1088,7 +1096,7 @@ function wireSetTable() {
   tb.ondragover = e => e.preventDefault();
   tb.ondrop = async e => {
     e.preventDefault();
-    const over = e.target.closest("tr"); if (!over || dragId == null) return;
+    const over = e.target.closest("tr"); if (!over || dragId == null || Number(over.dataset.id) === dragId) return;
     const ids = s.items.map(i => i.id).filter(i => i !== dragId);
     ids.splice(ids.indexOf(Number(over.dataset.id)) + (e.offsetY > over.offsetHeight / 2 ? 1 : 0), 0, dragId);
     state.set = await api(`/api/sets/${s.id}/order`, { method: "POST", body: { release_ids: ids } });
@@ -1140,6 +1148,7 @@ $("#goTracks").onclick = () => openTracks();
 // ---- play the set: each record's chosen track, in order
 function playSet(i) {
   const s = state.set; if (!s?.items.length) return;
+  player.resume = null;
   player.setMode = { sid: s.id };
   player.records = s.items; player.ri = i;
   playEntry(s.items[i]);
@@ -1277,7 +1286,7 @@ async function resolveEntry(q) {
 
 async function playTrack(r, t, keep) {
   if (!t) return play(r, null, keep);
-  if (!keep) { player.records = []; player.setMode = null; }
+  if (!keep) { player.records = []; player.setMode = null; player.resume = null; }
   player.rec = r; player.track = t.position;
   player.queue = trackQueue(r);
   player.i = Math.max(0, player.queue.findIndex(q => q.pos === t.position));
@@ -1285,7 +1294,7 @@ async function playTrack(r, t, keep) {
 }
 
 async function play(r, preferTitle, keepRecords) {
-  if (!keepRecords) { player.records = []; player.setMode = null; }
+  if (!keepRecords) { player.records = []; player.setMode = null; player.resume = null; }
   player.rec = r; player.track = null;
   if (!r.tracklist?.length && !r.videos?.length) { try { const full = await api(`/api/users/${state.uid}/release/${r.id}`); Object.assign(r, full); } catch {} }
   player.queue = trackQueue(r);
@@ -1299,7 +1308,7 @@ function playAll(records, shuffle = false) {
     records = [...records];
     for (let i = records.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [records[i], records[j]] = [records[j], records[i]]; }
   }
-  player.records = records; player.ri = 0;
+  player.records = records; player.ri = 0; player.setMode = null; player.resume = null;
   play(records[0], records[0].track_title, true);
 }
 function nextRecord(d) {
@@ -1356,13 +1365,15 @@ async function renderPlayer() {
   if (q.pos) { player.track = q.pos; $$(`.rcard[data-id="${r.id}"] .trk[data-pos="${CSS.escape(q.pos)}"], #recBody .trk[data-pos="${CSS.escape(q.pos)}"]`).forEach(x => x.classList.add("playing")); }
   $("#pPlay").innerHTML = ICO.pause;
   const tuck = document.body.classList.contains("docked") && innerWidth < 1200 && !player.forceVideo;   // iPad: keep the video off the pop-up
-  if (q.url || ((player.deck || ((listenSrc() === "ytaudio" || tuck) && !player.forceVideo)) && q.id)) {
+  if (q.url || ((player.deck || ((listenSrc() === "ytaudio" || tuck) && !player.forceVideo)) && q.id && !q.noStream)) {
     const src = q.url || `/api/stream/${q.id}`;
     if (yt?.stopVideo) yt.stopVideo();
     player.mode = "audio";
     $("#ytHost").classList.add("off"); $("#player").classList.add("audioonly");
-    if (!audio().src.endsWith(src)) audio().src = src;
-    if (player.resumeAt) { const t0 = player.resumeAt; player.resumeAt = 0; audio().addEventListener("loadedmetadata", () => { audio().currentTime = t0; }, { once: true }); }
+    const loaded = audio().src.endsWith(src) && audio().readyState >= 1, t0 = player.resumeAt || 0; player.resumeAt = 0;
+    audio().onloadedmetadata = t0 && !loaded ? () => { audio().currentTime = t0; audio().onloadedmetadata = null; } : null;
+    if (!audio().src.endsWith(src)) audio().src = src; else if (loaded && (t0 || player.srcFor !== `${r.id}:${q.pos}`)) audio().currentTime = t0;   // another track on the same video starts over
+    player.srcFor = `${r.id}:${q.pos}`;
     if (yt?.pauseVideo) try { yt.pauseVideo(); } catch {}
     pitchForEntry(); applyPitch();
     audio().play().catch(() => {});
@@ -1377,7 +1388,7 @@ async function renderPlayer() {
     if (!yt) {
       yt = new YT.Player("ytHost", { host: "https://www.youtube-nocookie.com", videoId: q.id,
         playerVars: { autoplay: 1, playsinline: 1, rel: 0, start: startAt },
-        events: { onReady: e => { e.target.setVolume(player.vol); if (player.mode !== "yt") e.target.stopVideo(); },
+        events: { onReady: e => { yt = e.target; applyVol(); if (player.mode !== "yt") e.target.stopVideo(); },
                   onStateChange: e => {
           if (player.mode !== "yt") { if (e.data === YT.PlayerState.PLAYING || e.data === YT.PlayerState.BUFFERING) e.target.stopVideo(); return; }
           if (e.data === YT.PlayerState.ENDED) step(1);
@@ -1457,6 +1468,7 @@ function renderNowLine() { const n = player.upnext[0]; $("#pUpNext").textContent
 function playQueued() {
   const n = player.upnext.shift(); renderNowLine();
   if (!player.resume) player.resume = { rec: player.rec, i: player.i, queue: player.queue, records: player.records, ri: player.ri, track: player.track, setMode: player.setMode };
+  player.records = []; player.setMode = null;      // so a queued track isn't treated (or pitched) as the set's next one
   const r = n.r; player.rec = r; player.track = n.pos;
   const go = () => { player.queue = trackQueue({ ...r, onlyPos: [n.pos] }); player.i = 0; renderPlayer(); };
   if (!r.tracklist?.length) api(`/api/users/${state.uid}/release/${r.id}`).then(f => { Object.assign(r, f); go(); }).catch(go); else go();
@@ -1464,6 +1476,7 @@ function playQueued() {
 
 function step(d) {
   if (d > 0 && player.upnext?.length) return playQueued();
+  if (d < 0 && player.resume) { Object.assign(player, player.resume); player.resume = null; return renderPlayer(); }   // back to what the queue interrupted
   if (d > 0 && player.resume) { Object.assign(player, player.resume); player.resume = null; }
   if (player.smart && !player.setMode) {
     if (d > 0 && smartNext()) return;
@@ -1544,6 +1557,7 @@ function setPitch(p) {
 function enterDeck(note) {
   const q = player.queue[player.i];
   if (!q?.id) return applyPitch();
+  if (q.noStream) { player.pitch = 0; $("#pNote").textContent = "This track won't stream through the server, so it can't be pitched."; return applyPitch(); }
   if (player.deck) return applyPitch();          // already switching/streaming
   player.resumeAt = yt?.getCurrentTime ? yt.getCurrentTime() : 0;
   if (yt?.stopVideo) yt.stopVideo();
@@ -1572,7 +1586,7 @@ function pitchForEntry() {
   const m = s && masterOf(s), b = num(it?.bpm);
   if (m && b) {
     const p = (m / b - 1) * 100;
-    if (Math.abs(p) > player.range) player.range = [6, 10, 16, 50].find(r => r >= Math.abs(p)) || 50;
+    if (Math.abs(p) > player.range) player.range = [8, 16, 50].find(r => r >= Math.abs(p)) || 50;
     player.pitch = Math.round(p * 10) / 10;
     $("#pNote").textContent = `Matched to the set's master tempo (${m} BPM).`;
   }
@@ -1599,8 +1613,9 @@ async function prefetchNext() {
   if (nxt.id) api(`/api/prefetch/${nxt.id}`, { method: "POST" }).catch(() => {});
 }
 audio().addEventListener("error", () => {
-  if (!player.deck) return;
-  player.deck = false; player.pitch = 0;
+  const q = player.queue[player.i];
+  if (player.mode !== "audio" || !q?.id || !audio().src.endsWith(`/api/stream/${q.id}`)) return;
+  q.noStream = true; player.deck = false; player.pitch = 0; loadingNote(false);
   $("#pNote").textContent = "Couldn't stream that track through the server, so it's back on the YouTube player (no pitch).";
   renderPlayer();
 });
@@ -1625,15 +1640,18 @@ $("#pReset").onclick = () => { player.pitch = 0; $("#pNote").textContent = ""; a
 $("#pAuto").onchange = e => { store.set("pAuto", e.target.checked); if (e.target.checked) { pitchForEntry(); if (player.mode === "yt") enterDeck(); else applyPitch(); } };
 // ---- volume (both players, YouTube and the audio stream)
 player.vol = store.get("vol", 100);
+// iPhones and iPads don't let a web page set the volume (only mute it), so the slider would do nothing there.
+const volFixed = (() => { const a = document.createElement("audio"); a.volume = 0.5; return a.volume !== 0.5; })() || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
+if (volFixed) { $("#pVol").classList.add("hidden"); if (player.vol) player.vol = 100; $("#pVolIco").title = "Mute / unmute (use the volume buttons for level)"; }
 function applyVol() {
   const v = player.vol;
-  try { audio().volume = v / 100; } catch {}
-  try { yt?.setVolume?.(v); } catch {}
+  try { audio().volume = v / 100; audio().muted = v === 0; } catch {}
+  try { yt?.setVolume?.(v); v === 0 ? yt?.mute?.() : yt?.unMute?.(); } catch {}
   $("#pVol").value = v; $("#pVol").style.setProperty("--vp", v + "%");
   $("#pVolIco").textContent = v === 0 ? "🔇" : v < 40 ? "🔈" : v < 75 ? "🔉" : "🔊";
 }
 $("#pVol").oninput = e => { player.vol = +e.target.value; store.set("vol", player.vol); applyVol(); };
-$("#pVolIco").onclick = () => { player.vol = player.vol ? 0 : (store.get("volPrev", 80) || 80); if (player.vol) store.set("vol", player.vol); applyVol(); };
+$("#pVolIco").onclick = () => { player.vol = player.vol ? 0 : volFixed ? 100 : (store.get("volPrev", 80) || 80); if (player.vol) store.set("vol", player.vol); applyVol(); };
 $("#pVol").addEventListener("change", () => player.vol && store.set("volPrev", player.vol));
 applyVol();
 
@@ -1645,7 +1663,7 @@ $("#pBpmBox").onclick = async e => {
   if (t?.bpm && !confirm("This track already has a BPM. Analyze the audio again?")) return;
   $("#pBpmBox").classList.add("busy"); $("#pBpm").textContent = "…"; $("#pNote").textContent = "Listening for the tempo and key…";
   try {
-    const job = await api(`/api/users/${state.uid}/meta/${r.id}/analyze?pos=${encodeURIComponent(q.pos)}`, { method: "POST", body: { allow_youtube: store.get("allowYT", true) } });
+    const job = await api(`/api/users/${state.uid}/meta/${r.id}/analyze?pos=${encodeURIComponent(q.pos)}`, { method: "POST", body: { allow_youtube: store.get("allowYT", true), overwrite: !!t?.bpm } });
     const out = await pollJob(job);
     const d = await api(`/api/meta/${r.id}?pos=${encodeURIComponent(q.pos)}`);
     const tt = (r.tracklist || []).find(x => x.position === q.pos);
@@ -1668,7 +1686,7 @@ $("#pTitle").onclick = openPlayingRecord;
 
 $("#pClose").onclick = () => { $("#pVidTab").classList.add("hidden");
   undockPlayer();
-  $("#player").classList.add("hidden"); player.records = []; player.setMode = null;
+  $("#player").classList.add("hidden"); player.records = []; player.setMode = null; player.resume = null; player.upnext = []; renderNowLine();
   if (state.view === "sets" && state.set) renderSet();
   audio().pause(); if (yt?.stopVideo) yt.stopVideo();
 };
@@ -1770,7 +1788,7 @@ async function loadDigital(refresh = true) {
     skTimer = setTimeout(() => !$("#view-digital").classList.contains("hidden") && loadDigital(), 6000);
 }
 let skTimer = null;
-const skLabel = s => ({ queued: "queued", downloading: `${Math.round(s.pct)}%`, done: "downloaded", failed: "failed, try another" }[s.state] || s.state);
+const skLabel = s => ({ queued: "queued", downloading: `${Math.round(s.pct)}%`, done: "downloaded", failed: "failed, try another", gone: "no longer listed in slskd" }[s.state] || s.state);
 // ---- crates inside the Digital Crates (playlists)
 let dcrates = [], dcSel = null;
 async function loadCrates() { dcrates = await api(`/api/users/${state.uid}/dcrates`).catch(() => []); if (dcSel && !dcrates.some(c => c.id === dcSel)) dcSel = null; }
@@ -1843,11 +1861,11 @@ $("#digitalList").addEventListener("pointerdown", e => {
   const h = e.target.closest(".dhandle"); if (!h) return;
   e.preventDefault();
   const row = h.closest(".drow"), box = $("#digitalList"), rows = [...box.querySelectorAll(".drow")];
-  const y0 = e.clientY, h0 = row.getBoundingClientRect().height;
+  const y0 = e.clientY + scrollY, h0 = row.getBoundingClientRect().height;
   let idx = rows.indexOf(row), start = idx;
   row.classList.add("dragging"); h.setPointerCapture(e.pointerId);
   const move = ev => {
-    const dy = ev.clientY - y0;
+    const dy = ev.clientY + scrollY - y0;
     row.style.transform = `translateY(${dy}px)`;
     const target = Math.max(0, Math.min(rows.length - 1, start + Math.round(dy / h0)));
     if (target !== idx) {
@@ -1940,14 +1958,15 @@ const fmtSize = b => b ? (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB" : Math.round(b
 const fmtLen = s => s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` : "";
 const fmtSpeed = b => b ? (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : Math.round(b / 1e3) + " KB/s") : "";
 async function runSlsk() {
+  const mine = sk, run = sk.run = (sk.run || 0) + 1, stale = () => sk !== mine || mine.run !== run;   // you may open another track meanwhile
   $("#skList").innerHTML = "";
   try {
     const job = await api(`/api/users/${state.uid}/digital/${sk.d.item_id}/slsk/search`, { method: "POST",
       body: { query: $("#skQ").value, formats: sk.fmts, min_bitrate: Number($("#skBr").value), free_only: $("#skFree").checked } });
-    const r = await pollJob(job, $("#skBar"));
+    const r = await pollJob(job, $("#skBar"), stale); if (stale()) return;
     sk.results = r.results;
     renderSlsk();
-  } catch (err) { $("#skList").innerHTML = `<p class="muted">⚠ ${esc(err.message)}</p>`; }
+  } catch (err) { if (!stale()) $("#skList").innerHTML = `<p class="muted">⚠ ${esc(err.message)}</p>`; }
 }
 function renderSlsk() {
   if (!sk.results.length) { $("#skList").innerHTML = `<p class="empty">Nothing on Soulseek matched. Try a shorter search (just the title, or the label + cat#), or allow more formats.</p>`; return; }
@@ -1987,7 +2006,7 @@ $("#skBr").onchange = $("#skFree").onchange = () => sk.results.length && runSlsk
 $("#skClose").onclick = () => $("#slskModal").classList.add("hidden");
 $("#slskModal").onclick = e => { if (e.target.id === "slskModal") $("#slskModal").classList.add("hidden"); };
 $("#digSlskAll").onclick = async () => {
-  const todo = digitalItems.filter(d => d.status === "want" && !d.slsk && inCrate(d)), n = todo.length;
+  const todo = digitalItems.filter(d => d.status === "want" && (!d.slsk || d.slsk.state === "failed") && inCrate(d)), n = todo.length;
   if (!n) { $("#slskReport").classList.remove("hidden"); $("#slskReport").innerHTML = `Everything in To get${dcSel ? " in this crate" : ""} has already been sent to Soulseek.`; return; }
   if (!confirm(`Search Soulseek for ${n} item${n > 1 ? "s" : ""} and send the confident matches (best by your format settings) to slskd? Anything unclear is skipped for you to pick by hand.`)) return;
   try {
@@ -2031,13 +2050,15 @@ const entTile = r => `<div class="ent ${r.kind}" data-kind="${r.kind}" data-id="
 
 async function runSearch(page = 1) {
   const q = $("#sQ").value.trim(); if (!q) return;
+  const run = srch.run = (srch.run || 0) + 1, tab = srch.t;       // a slower, older search must not replace a newer one
   srch.q = q; srch.page = page; srch.ent = null;
   if (page === 1) navPush({ view: "search", q, t: srch.t });
   $("#gSearch").value = q;
   $("#sHead").innerHTML = page === 1 ? `<p class="muted">Searching…</p>` : $("#sHead").innerHTML;
   try {
-    if (srch.t === "local") return renderLocal(await api(`/api/users/${state.uid}/search/local?q=${encodeURIComponent(q)}`));
-    const r = await api(`/api/users/${state.uid}/search?q=${encodeURIComponent(q)}&type=${srch.t}&page=${page}`);
+    if (tab === "local") { const L = await api(`/api/users/${state.uid}/search/local?q=${encodeURIComponent(q)}`); return run === srch.run ? renderLocal(L) : undefined; }
+    const r = await api(`/api/users/${state.uid}/search?q=${encodeURIComponent(q)}&type=${tab}&page=${page}`);
+    if (run !== srch.run) return;
     srch.items = page === 1 ? r.results : srch.items.concat(r.results);
     $("#sHead").innerHTML = `<p class="mono muted" style="font-size:12px">${fmtNum(r.total)} on Discogs${srch.t === "release" ? " · one card per record, ♡ shows every pressing" : ""}</p>`;
     $("#sBody").innerHTML = `<div class="tiles">${srch.items.map(x => x.kind === "release" ? recTile(x) : entTile(x)).join("")}</div>`
@@ -2091,8 +2112,10 @@ $("#sHead").onclick = e => {
 async function openEntity(kind, id, page = 1) {
   if (page === 1) navPush({ view: "entity", kind, id });   // before switching views, so the scroll position is saved
   show("search");
+  const run = srch.run = (srch.run || 0) + 1;
   try {
     const d = await api(`/api/users/${state.uid}/${kind}/${id}/discography?page=${page}`);
+    if (run !== srch.run) return;
     srch.ent = d; srch.page = d.page;
     if (page === 1 && history.state?.view === "entity" && !history.state.name) history.replaceState({ ...history.state, name: d.name }, "");
     srch.items = page === 1 ? d.items : srch.items.concat(d.items);
