@@ -25,7 +25,7 @@ SEARCH_TTL = 60 * 60 * 6
 RELEASE_TTL = 60 * 60 * 24 * 7
 STREAM_TTL = 60 * 30
 MIN_GAP = 1.0                      # seconds between requests to Bandcamp, so we stay polite
-UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+UA = "RecordHole/1.0 (+https://github.com/paulcastoral/record-hole)"      # say who we are; never pose as a browser
 
 transport = None                   # tests swap in a fake (see tests/fake_bandcamp.py)
 _gate = threading.Lock()
@@ -36,6 +36,13 @@ KINDS = {"album": "a", "track": "t", "artist": "b", "label": "b", "all": ""}
 
 class BandcampError(ValueError):      # ValueError: background jobs show the message cleanly
     pass
+
+
+def _check_blocked(r):
+    """Bandcamp shows automated clients a "Client Challenge" page, usually with status 200.
+    We take that as a no: report it, and don't retry or cache it."""
+    if r.status_code in (403, 429) or re.search(r"<title>\s*Client Challenge\s*</title>", r.text[:5000], re.I):
+        raise BandcampError("Bandcamp is blocking automated requests from this server (its bot check)")
 
 
 def _client():
@@ -117,8 +124,11 @@ def search(q, kind="album"):
     try:
         with _client() as c:
             r = c.post(SEARCH_URL, json={"search_text": q, "search_filter": KINDS[kind], "full_page": True, "fan_id": None})
+        _check_blocked(r)
         r.raise_for_status()
         raw = (r.json().get("auto") or {}).get("results") or []
+    except BandcampError:
+        raise
     except (httpx.HTTPError, ValueError) as e:
         raise BandcampError(f"Bandcamp search failed: {str(e)[:120]}")
     out = []
@@ -238,6 +248,7 @@ def _fetch_release(url):
     try:
         with _client() as c:
             r = c.get(url)
+        _check_blocked(r)
         r.raise_for_status()
     except httpx.HTTPError as e:
         raise BandcampError(f"Couldn't open that Bandcamp page: {str(e)[:120]}")

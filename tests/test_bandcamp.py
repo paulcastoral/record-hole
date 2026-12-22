@@ -143,3 +143,15 @@ def test_manual_bpm_is_kept_over_reanalysis():
     assert s["result"]["bpm"] == "126"
     s = job(c.post("/api/bc/analyze", json={"url": SOLO, "pos": "1", "overwrite": True}))
     assert s["result"]["bpm"] == "127" and s["result"]["bpm_ok"] is False
+
+
+def test_bot_check_page_is_reported_and_not_cached(monkeypatch):
+    import httpx
+    page = "<html><head><title>Client Challenge</title></head></html>"
+    monkeypatch.setattr(bandcamp, "transport", httpx.MockTransport(lambda r: httpx.Response(200, text=page)))
+    r = c.get("/api/bc/search", params={"q": "blocked one"})
+    assert r.status_code == 502 and "bot check" in r.json()["detail"]
+    r = c.get("/api/bc/release", params={"url": "https://blocked.bandcamp.com/album/x"})
+    assert r.status_code == 502 and "bot check" in r.json()["detail"]
+    monkeypatch.setattr(bandcamp, "transport", fake_bandcamp.transport)
+    assert c.get("/api/bc/search", params={"q": "blocked one"}).status_code == 200
