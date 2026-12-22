@@ -64,6 +64,12 @@ CREATE TABLE IF NOT EXISTS dcrate_items (
 CREATE TABLE IF NOT EXISTS user_prefs (
   user_id INTEGER, key TEXT, value TEXT, PRIMARY KEY (user_id, key)
 );
+CREATE TABLE IF NOT EXISTS bc_tracks (
+  url TEXT, position TEXT, title TEXT, artist TEXT, release_title TEXT, label TEXT, catno TEXT, cover TEXT,
+  duration TEXT, tags TEXT, bpm REAL, alt_bpm REAL, mkey TEXT, key_name TEXT, bpm_ok INTEGER DEFAULT 0,
+  src TEXT, updated_at REAL, PRIMARY KEY (url, position)
+);
+CREATE INDEX IF NOT EXISTS bc_tracks_bpm ON bc_tracks(bpm);
 CREATE TABLE IF NOT EXISTS sets (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, notes TEXT, created_at REAL
 );

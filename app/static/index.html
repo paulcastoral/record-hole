@@ -24,6 +24,7 @@
     <button data-view="library">Collections</button>
     <button data-view="digital">Digital Crates</button>
     <button data-view="sets">Sets</button>
+    <button data-view="bandcamp">Bandcamp</button>
   </nav>
   <input id="gSearch" class="gsearch" placeholder="🔍  Search Discogs & your crates   /" autocomplete="off">
   <div class="who">
@@ -167,6 +168,15 @@
     <div id="sHead"></div>
     <div id="sBody"></div>
     <div style="text-align:center;margin:18px 0"><button id="sMore" class="ghost hidden">Load more</button></div>
+  </section>
+
+  <!-- bandcamp -->
+  <section id="view-bandcamp" class="view hidden">
+    <div class="libbar"><input id="bcQ" placeholder="🔍  Search Bandcamp: artist, release, label…" autocomplete="off"><button id="bcGo">Search</button></div>
+    <div class="seg stabs" id="bcKinds"><button data-k="album" class="on">Releases</button><button data-k="track">Tracks</button><button data-k="artist">Artists</button><button data-k="label">Labels</button></div>
+    <div id="bcNear" class="bcnear"></div>
+    <div id="bcHead" class="bchead muted"></div>
+    <div id="bcBody" class="rgrid"></div>
   </section>
 
   <!-- collections -->
@@ -356,5 +366,6 @@
 </div>
 
 <script src="/static/app.js"></script>
+<script src="/static/bandcamp.js"></script>
 </body>
 </html>

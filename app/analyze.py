@@ -222,3 +222,17 @@ def analyze_track(artist, title, video_url=None, allow_youtube=True, progress=la
                 "source_url": yurl}
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def analyze_url(url, progress=lambda m: None):
+    """Analyze a direct audio link (e.g. a Bandcamp stream) - the actual track, so no searching needed."""
+    work = tempfile.mkdtemp(prefix="rh-")
+    try:
+        progress("Downloading the track")
+        path = _download(url, os.path.join(work, "track.mp3"))
+        d = duration(path) or 0
+        start = max(0, d * 0.25) if d > 150 else 0     # skip intros, same as YouTube
+        progress("Analyzing")
+        return tidy(analyze_samples(decode(path, start=start, seconds=120)))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)

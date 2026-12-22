@@ -168,6 +168,7 @@ function show(view) {
   if (view === "library") loadLibrary();
   if (view === "sets") loadSets();
   if (view === "digital") loadDigital();
+  if (view === "bandcamp") bcOpen();
   if (view === "settings") renderSettings();
   if (view === "home") renderHome();
   if (view === "dig" && state.dig) renderResults();   // pick up notation/theme changes
@@ -1257,7 +1258,8 @@ function trackQueue(r) {
       track = [r.title, genericTitle ? `${t.title || ""} ${t.position}` : t.title].join(" ").replace(/\s+/g, " ").trim();
       artist = genericArtist ? (r.label || "") : artist;
     }
-    return { pos: t.position, title: `${t.position} ${t.title}`, track, artist, dur: t.duration, id: t.video ? ytId(t.video) : null };
+    return { pos: t.position, title: `${t.position} ${t.title}`, track, artist, dur: t.duration, id: t.video ? ytId(t.video) : null,
+             url: t.stream || null, via: t.stream ? "Bandcamp" : undefined };
   });
   return (r.videos || []).map(v => ({ title: v.title, id: ytId(v.uri) })).filter(q => q.id);
 }
@@ -1287,7 +1289,8 @@ async function playTrack(r, t, keep) {
 async function play(r, preferTitle, keepRecords) {
   if (!keepRecords) { player.records = []; player.setMode = null; }
   player.rec = r; player.track = null;
-  if (!r.tracklist?.length && !r.videos?.length) { try { const full = await api(`/api/users/${state.uid}/release/${r.id}`); Object.assign(r, full); } catch {} }
+  if (r.source === "bandcamp") { try { await bcLoad(r); } catch {} }
+  else if (!r.tracklist?.length && !r.videos?.length) { try { const full = await api(`/api/users/${state.uid}/release/${r.id}`); Object.assign(r, full); } catch {} }
   player.queue = trackQueue(r);
   player.i = 0;
   if (preferTitle) { const k = player.queue.findIndex(q => (q.track || q.title || "").toLowerCase().includes(preferTitle.toLowerCase())); if (k >= 0) player.i = k; }

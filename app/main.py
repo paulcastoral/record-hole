@@ -19,8 +19,10 @@ from pydantic import BaseModel
 
 from . import db, engine, sync
 from .discogs import Discogs, DiscogsError
+from .routes_bandcamp import router as bandcamp_router
 
 app = FastAPI(title="Record Hole")
+app.include_router(bandcamp_router)
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 
 # ---------------------------------------------------------------- jobs
@@ -1565,7 +1567,7 @@ def index():
     picks up a new build right away instead of running a cached copy."""
     from fastapi.responses import HTMLResponse
     html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
-    for f in ("style.css", "app.js"):
+    for f in ("style.css", "app.js", "bandcamp.js"):
         v = int(os.path.getmtime(os.path.join(STATIC, f)))
         html = html.replace(f'"/static/{f}"', f'"/static/{f}?v={v}"')
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})

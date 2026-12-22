@@ -1113,3 +1113,31 @@ button.pbpm:disabled { cursor: default; opacity: .6; }
 .toast.on { opacity: 1; transform: translate(-50%, 0); }
 .pctl button svg, .pp svg { display: block; margin: auto; }
 nav button { white-space: nowrap; }
+
+/* ---- Bandcamp tab */
+.bchead { margin: 0 0 12px; font-size: 13px; }
+.bchead a { color: var(--accent2); }
+.bccard .rthumb { width: 104px; height: 104px; }
+.bcent .rthumb { width: 72px; height: 72px; border-radius: 50%; }
+.trk.nostream .tt { color: var(--muted); }
+.bcbpm { cursor: pointer; }
+.bcbpm:hover { text-decoration: underline; }
+.keyed.clash { color: var(--warn); }
+.bcnear { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 0 0 14px; }
+.bcnear-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 14px; }
+.bcnear-h { flex: 1; min-width: 220px; }
+.bctol { width: 190px; }
+.bctol button { padding: 4px; font-size: 12px; }
+.bcchk { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; cursor: pointer; }
+.bcchk input { padding: 0; }
+.bcnear-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 4px 14px; margin-top: 10px; max-height: 260px; overflow: auto; }
+.bcnear-row { display: flex; align-items: center; gap: 9px; padding: 4px; border-radius: 5px; cursor: pointer; font-size: 13px; }
+.bcnear-row:hover { background: var(--panel2); }
+.bcnear-row img { width: 34px; height: 34px; border-radius: 3px; background: var(--panel2); flex: none; object-fit: cover; }
+.bcnear-row .tt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.bcnear-row .tt b, .bcnear-row .tt i { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.bcnear-row .tt i { font-style: normal; color: var(--muted); font-size: 12px; }
+.bcnear-row .bcpitch { font-family: var(--mono); font-size: 11px; width: 48px; text-align: right; color: var(--muted); }
+.bcnear-row .bcpitch.far { color: var(--warn); }
+.bcnear-empty { margin: 8px 0 0; font-size: 13px; }
+.bcnear-foot { margin-top: 8px; font-size: 12px; }
