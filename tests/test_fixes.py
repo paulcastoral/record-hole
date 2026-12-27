@@ -165,3 +165,90 @@ def test_heard_records_can_be_removed_from_found(uid):
     for rid in (1004, 1006):
         c.delete(f"/api/users/{uid}/found/{rid}")
     assert [f["id"] for f in c.get(f"/api/users/{uid}/found").json()] == [1006]
+
+
+@pytest.mark.parametrize("ours,theirs,same", [
+    (("Freeez", "I.O.U."), ("Freeez", "I.O.U"), True),
+    (("Freeez", "I.O.U."), ("The Replacements", "I.O.U."), False),
+    (("Blaze", "Lovelee Dae (Dub)"), ("Blaze", "Lovelee Dae"), False),
+    (("Blaze", "Lovelee Dae"), ("Blaze", "Lovelee Dae (20:20 Vision Remix)"), False),
+    (("Blaze", "Lovelee Dae (20:20 Vision Remix)"), ("Blaze", "Lovelee Dae (20:20 Vision Mix)"), True),
+    (("Blaze", "Lovelee Dae (Original Mix)"), ("Blaze", "Lovelee Dae - 2012 Remaster"), True),
+    (("Rod Stewart", "Tonight I'm Yours"), ("Rod Stewart", "Tonight I'm Yours (Don't Hurt Me)"), True),
+    (("Rod Stewart", "Tonight I'm Yours"), ("Rod Stewart", "Tonight I'm Yours (Don't Hurt Me) [Live]"), False),
+    (("Generation X", "Loopy Dub"), ("Generation X", "Loopy Dub (B-Side)"), True),
+    (("Norma White", "Love"), ("Norma White", "I Want Your Love"), False),
+    (("Moodymann", "Track (feat. Someone)"), ("Moodymann", "Track"), True),
+])
+def test_scan_only_matches_the_same_version(ours, theirs, same):
+    from app.analyze import same_track
+    assert same_track(*ours, *theirs) is same
+
+
+@pytest.fixture
+def scan(uid, monkeypatch):
+    """Two records in the collection; Apple has everything called Original Mix at 120.4."""
+    from app import analyze
+    monkeypatch.setattr(main, "APPLE_GAP", 0)
+    monkeypatch.setattr(main, "APPLE_WAITS", (0, 0))
+    for rid in (1003, 1004):
+        c.post(f"/api/users/{uid}/collection/{rid}")
+    asked = []
+
+    def find(artist, title):
+        asked.append(title)
+        return {"url": "x", "title": title, "page": "p"} if title == "Original Mix" else None
+    monkeypatch.setattr(analyze, "find_apple_strict", find)
+    monkeypatch.setattr(analyze, "analyze_apple", lambda ap: {"bpm": 120.4, "alt_bpm": None, "key": "8A", "key_name": "A minor",
+                                                              "source_title": ap["title"], "source_url": ap["page"]})
+    db.x("DELETE FROM track_meta WHERE release_id IN (1003, 1004)")
+    db.x("DELETE FROM scan_miss")
+    db.x("DELETE FROM meta_log")
+    yield asked
+    db.x("DELETE FROM track_meta WHERE release_id IN (1003, 1004)")
+
+
+def test_scan_fills_gaps_and_remembers_misses(uid, scan):
+    c.post(f"/api/users/{uid}/meta/1003?pos=A1", json={"bpm": "99", "deck": True})
+    out = wait(c.post(f"/api/users/{uid}/scan", json={"records": 1}).json())
+    assert out["looked"] in (1, 2)
+    out = wait(c.post(f"/api/users/{uid}/scan", json={}).json())
+    rows = {(t["release_id"], t["position"]): t for t in c.get(f"/api/users/{uid}/tracks").json()["tracks"]}
+    assert rows[1003, "A1"]["bpm"] == "99" and rows[1003, "A1"]["bpm_ok"], "never touches a BPM that is there"
+    assert rows[1004, "A1"]["bpm"] == "120.4" and not rows[1004, "A1"]["bpm_ok"] and rows[1004, "A1"]["key"] == "8A"
+    n = len(scan)
+    assert wait(c.post(f"/api/users/{uid}/scan", json={}).json())["looked"] == 0 and len(scan) == n
+    assert wait(c.post(f"/api/users/{uid}/scan", json={"retry": True}).json())["looked"] > 0
+
+    # the turntable confirms the BPM, not the key, even when the number is the same
+    m = c.post(f"/api/users/{uid}/meta/1004?pos=A1", json={"bpm": "120.4", "deck": True}).json()
+    assert m["bpm_ok"] and m["bpm_src"] == "deck" and not m["key_ok"]
+    s = c.get(f"/api/users/{uid}/scan").json()
+    assert (s["job"], s["confirmed"], s["checked"], s["close"]) == (None, 2, 1, 1)
+
+
+def test_scan_gives_up_politely_when_apple_is_busy(uid, scan, monkeypatch):
+    from app import analyze
+
+    def busy(*a):
+        raise analyze.AppleBusy("429")
+    monkeypatch.setattr(analyze, "find_apple_strict", busy)
+    out = wait(c.post(f"/api/users/{uid}/scan", json={}).json())
+    assert "picks up" in out["stopped"] and out["looked"] == 0
+    assert not db.q("SELECT * FROM scan_miss"), "busy is not the same as missing"
+
+
+def test_scan_stops_and_runs_one_at_a_time(uid, scan, monkeypatch):
+    monkeypatch.setattr(main, "APPLE_GAP", 30)
+    main_job = c.post(f"/api/users/{uid}/scan", json={}).json()
+    assert c.post(f"/api/users/{uid}/scan", json={}).status_code == 409
+    c.post(f"/api/users/{uid}/scan/stop")
+    assert wait(main_job)["stopped"]
+
+
+def test_apple_errors_are_not_read_as_no_match(monkeypatch):
+    from app import analyze
+    monkeypatch.setattr(analyze.httpx, "get", lambda *a, **k: httpx.Response(429))
+    with pytest.raises(analyze.AppleBusy):
+        analyze.find_apple_strict("A", "B")
+    assert analyze.find_apple("A", "B") is None

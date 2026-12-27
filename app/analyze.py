@@ -56,13 +56,65 @@ def _sim(a, b):
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
+# Words in brackets that don't make it a different recording.
+PLAIN = set("original mix version album single remaster remastered digital stereo mono feat ft featuring with the a an and of "
+            "12 7 inch lp explicit bonus track edit radio extended full length long short".split())
+
+
+# A bracket only names a version if it says so; "(Don't Hurt Me)" is just a subtitle.
+MARKS = set("mix remix rmx dub edit edited live instrumental acapella acappella version rework vip demo reprise megamix "
+            "take session sessions vocal medley cut beats".split())
+
+
+def version_words(title):
+    """What makes this version its own: 'Love (Kenny Dope Dub)' -> {kenny, dope, dub}. Empty for the plain track."""
+    title = (title or "").lower()
+    inside = [a or b for a, b in re.findall(r"\(([^)]*)\)|\[([^\]]*)\]", title)] + re.findall(r"\s[-–]\s(.*)$", title)
+    words = set()
+    for part in inside:
+        found = set(re.findall(r"[a-z0-9]+", part))
+        if found & MARKS and not re.match(r"\s*(feat|ft|featuring|with)\b", part):
+            words |= found
+    return {w for w in words if w not in PLAIN and not re.fullmatch(r"(19|20)\d\d", w)}
+
+
+def same_track(artist, title, hit_artist, hit_title):
+    """For unattended scans: the title, the artist and the version all have to agree."""
+    base = lambda s: _norm(re.sub(r"\s[-–]\s.*$", "", s or ""))
+    a, b = base(title), base(hit_title)
+    if not a or not b or difflib.SequenceMatcher(None, a, b).ratio() < 0.88:
+        return False
+    if _sim(artist, hit_artist) < 0.8:
+        return False
+    mine, theirs = version_words(title), version_words(hit_title)
+    return mine == theirs or bool(mine and theirs and len(mine & theirs) / len(mine | theirs) >= 0.6)
+
+
+class AppleBusy(AnalyzeError):
+    """Apple asked us to slow down. Not the same as 'no such track'."""
+
+
 # ------------------------------------------------------------------ fetching audio
+def apple_hits(artist, title):
+    r = httpx.get("https://itunes.apple.com/search", timeout=12,
+                  params={"term": f"{artist} {title}", "media": "music", "entity": "song", "limit": 10})
+    if r.status_code in (403, 429) or r.status_code >= 500:
+        raise AppleBusy(f"Apple said {r.status_code}")
+    return r.json().get("results", [])
+
+
+def find_apple_strict(artist, title):
+    """The preview for exactly this track and version, or None. Raises AppleBusy or an httpx error if Apple didn't answer."""
+    for h in apple_hits(artist, re.sub(r"[\[\]()]", " ", title or "")):
+        if h.get("previewUrl") and same_track(artist, title, h.get("artistName"), h.get("trackName")):
+            return {"url": h["previewUrl"], "title": f'{h.get("artistName")} – {h.get("trackName")}', "page": h.get("trackViewUrl")}
+    return None
+
+
 def find_apple(artist, title):
     """Best-matching Apple preview, or None. Matching is strict: a wrong track is worse than none."""
     try:
-        r = httpx.get("https://itunes.apple.com/search", timeout=12,
-                      params={"term": f"{artist} {title}", "media": "music", "entity": "song", "limit": 10})
-        hits = r.json().get("results", [])
+        hits = apple_hits(artist, title)
     except Exception:
         return None
     best, score = None, 0
@@ -196,6 +248,16 @@ def tidy(res):
     cam = camelot(res["tonic"], res["scale"])
     return {**res, "bpm": round(bpm, 1), "alt_bpm": round(alt, 1) if alt else None, "key": cam,
             "key_name": f'{ENHARMONIC.get(res["tonic"], res["tonic"])} {res["scale"]}'}
+
+
+def analyze_apple(ap):
+    """Download one Apple preview and work out its BPM and key."""
+    work = tempfile.mkdtemp(prefix="rh-")
+    try:
+        res = tidy(analyze_samples(decode(_download(ap["url"], os.path.join(work, "preview.m4a")))))
+        return {**res, "source": "apple", "source_title": ap["title"], "source_url": ap["page"]}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def analyze_track(artist, title, video_url=None, allow_youtube=True, progress=lambda m: None):

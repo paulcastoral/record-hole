@@ -852,6 +852,7 @@ class MetaEdit(BaseModel):
     bpm: str | None = None        # "" clears
     key: str | None = None        # Camelot, "" clears
     confirm: bool = False         # confirm the analyzed values as they are
+    deck: bool = False            # this BPM was measured on a turntable: confirms it, leaves the key alone
 
 
 @app.post("/api/users/{uid}/meta/{rid}")
@@ -859,6 +860,8 @@ def edit_meta(uid: int, rid: int, pos: str, body: MetaEdit):
     user_or_404(uid)
     cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
     vals = {}
+    if body.deck and (body.bpm or "").strip():
+        return set_meta(rid, pos, uid, bpm=body.bpm.strip(), bpm_src="deck", bpm_ok=1, alt_bpm=None)
     if body.bpm is not None and body.bpm != (cur["bpm"] if cur else None):
         b = body.bpm.strip()
         vals.update(bpm=b or None, bpm_src="manual" if b else None, bpm_ok=1 if b else 0, alt_bpm=None)
@@ -913,6 +916,125 @@ def analyze_meta(uid: int, rid: int, pos: str, body: AnalyzeReq):
     user_or_404(uid)
     return run_job(lambda p: _analyze_one(uid, rid, pos, body.allow_youtube, body.overwrite,
                                           lambda m: p(0.5, m)))
+
+
+# ---- scan a whole collection from Apple previews, gently, in the background
+SCAN = {"job": None, "stop": False, "uid": None}
+SCAN_LOCK = threading.Lock()
+APPLE_GAP = 3.2       # seconds between searches: Apple allows about 20 a minute
+APPLE_WAITS = (4, 8, 20, 60, 120, 300)   # after a refusal; they often come singly, so start short
+
+
+def scan_todo(uid):
+    """(release_id, position) still without a BPM and not already known to be missing from Apple. Whole records together, in a
+    fixed shuffled order, so a small trial is a fair sample of the collection."""
+    have = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM track_meta WHERE bpm IS NOT NULL")}
+    miss = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM scan_miss")}
+    rows = {}
+    for t in tracks(uid, "collection", "", 10 ** 9)["tracks"]:
+        k = (t["release_id"], t["position"])
+        if t["position"] and t["title"] and k not in have and k not in miss:
+            rows.setdefault(t["release_id"], []).append((t["position"], t["artist"] or "", t["title"]))
+    return sorted(rows.items(), key=lambda r: (r[0] * 2654435761) % 2 ** 32)
+
+
+@app.get("/api/users/{uid}/scan")
+def scan_status(uid: int):
+    user_or_404(uid)
+    ts = [t for t in tracks(uid, "collection", "", 10 ** 9)["tracks"] if t["position"]]
+    checked = [(float(json.loads(h["before"])["bpm"]), float(json.loads(h["after"])["bpm"])) for h in db.q(
+        "SELECT before, after FROM meta_log WHERE undone=0 AND before LIKE '%\"bpm_src\": \"apple\"%' AND after LIKE '%\"bpm_src\": \"deck\"%'")]
+    todo = scan_todo(uid)
+    running = SCAN["job"] and SCAN["job"]["status"] == "running"
+    return {"job": SCAN["job"]["id"] if running else None, "mine": SCAN["uid"] == uid, "tracks": len(ts),
+            "confirmed": sum(1 for t in ts if t["bpm"] and t["bpm_ok"]), "unconfirmed": sum(1 for t in ts if t["bpm"] and not t["bpm_ok"]),
+            "left": sum(len(v) for _, v in todo), "left_records": len(todo),
+            "checked": len(checked), "close": sum(1 for a, b in checked if abs(a - b) <= 1)}
+
+
+class ScanReq(BaseModel):
+    records: int | None = None    # how many records to try; None = all of them
+    retry: bool = False           # look again for tracks Apple didn't have last time
+
+
+@app.post("/api/users/{uid}/scan")
+def start_scan(uid: int, body: ScanReq):
+    user_or_404(uid)
+    from . import analyze
+
+    def work(progress):
+        if body.retry:
+            db.x("DELETE FROM scan_miss WHERE release_id IN (SELECT release_id FROM items WHERE user_id=? AND kind='collection')", (uid,))
+        todo = scan_todo(uid)[:body.records]
+        flat = [(rid, *t) for rid, ts in todo for t in ts]
+        out = {"looked": 0, "found": 0, "missing": 0, "failed": 0, "stopped": None}
+        bad, last, seen = 0, 0.0, {}      # seen: the same track on another pressing isn't looked up twice
+        for n, (rid, pos, artist, title) in enumerate(flat):
+            left = (len(flat) - n) * (APPLE_GAP + 1.5) / 60
+            progress(n / len(flat), f"{n + 1} of {len(flat)} · {artist} – {title} · about {max(1, round(left))} min left")
+            ap, res, same = None, None, (artist.lower(), title.lower())
+            if same in seen:
+                ap, res = seen[same]
+            for attempt in range(0 if same in seen else len(APPLE_WAITS)):
+                while time.time() - last < APPLE_GAP and not SCAN["stop"]:
+                    time.sleep(min(0.2, APPLE_GAP))
+                if SCAN["stop"]:
+                    out["stopped"] = "You stopped it."
+                    return out
+                last = time.time()
+                try:
+                    ap = analyze.find_apple_strict(artist, title)
+                    break
+                except (analyze.AppleBusy, httpx.HTTPError, ValueError):
+                    if attempt == len(APPLE_WAITS) - 1:
+                        out["stopped"] = "Apple stopped answering. Run it again later and it picks up from here."
+                        return out
+                    wait = APPLE_WAITS[attempt]
+                    if wait >= 20:
+                        progress(n / len(flat), f"{n + 1} of {len(flat)} · Apple asked for a break. Trying again in {wait} seconds")
+                    until = time.time() + wait
+                    while time.time() < until and not SCAN["stop"]:
+                        time.sleep(0.2)
+            out["looked"] += 1
+            seen.setdefault(same, (ap, None))
+            if not ap:
+                db.x("INSERT OR REPLACE INTO scan_miss VALUES (?,?,?)", (rid, pos, time.time()))
+                out["missing"] += 1
+                continue
+            try:
+                res = res or analyze.analyze_apple(ap)
+                seen[same], bad = (ap, res), 0
+            except Exception as e:  # one bad preview shouldn't stop the scan, but a broken setup should
+                traceback.print_exc()
+                out["failed"], bad = out["failed"] + 1, bad + 1
+                if bad >= 8:
+                    raise ValueError(f"Stopped after 8 failures in a row: {e}") from e
+                continue
+            cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+            if cur and cur["bpm"]:
+                continue              # someone filled it in while we were listening
+            vals = {"src_title": res["source_title"], "src_url": res["source_url"], "bpm": f'{res["bpm"]:g}', "bpm_src": "apple",
+                    "bpm_ok": 0, "alt_bpm": f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None}
+            if res.get("key") and not (cur and cur["mkey"]):
+                vals.update(mkey=res["key"], key_src="apple", key_ok=0, key_name=res["key_name"])
+            set_meta(rid, pos, None, **vals)
+            out["found"] += 1
+        progress(1.0, f"Found {out['found']} of {len(flat)}")
+        return out
+
+    with SCAN_LOCK:
+        if SCAN["job"] and SCAN["job"]["status"] == "running":
+            raise HTTPException(409, "A scan is already running on this Record Hole.")
+        SCAN.update(stop=False, uid=uid)
+        SCAN["job"] = run_job(work)
+    return SCAN["job"]
+
+
+@app.post("/api/users/{uid}/scan/stop")
+def stop_scan(uid: int):
+    user_or_404(uid)
+    SCAN["stop"] = True
+    return {"ok": True}
 
 
 @app.post("/api/sets/{sid}/analyze")
@@ -1559,7 +1681,7 @@ def tracks(uid: int, src: str = "collection", q: str = "", limit: int = 300):
             row = {"release_id": rid, "position": t["position"], "title": t["title"],
                    "artist": t.get("artist") or c.get("artist"), "record": c.get("title"), "label": c.get("label"),
                    "catno": c.get("catno"), "year": c.get("year"), "duration": t.get("duration"),
-                   "bpm": t.get("bpm"), "key": t.get("key"), "video": t.get("video"), "thumb": c.get("thumb"),
+                   "bpm": t.get("bpm"), "bpm_ok": t.get("bpm_ok"), "key": t.get("key"), "video": t.get("video"), "thumb": c.get("thumb"),
                    "styles": c.get("styles")}
             if q and q not in " ".join(str(v or "") for v in (row["title"], row["artist"], row["record"],
                                                               row["label"], row["catno"], row["bpm"], row["key"])).lower():

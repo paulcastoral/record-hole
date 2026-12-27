@@ -2168,7 +2168,7 @@ document.addEventListener("click", async e => {
 const CAM_NAMES = { "1A": "A♭ minor", "2A": "E♭ minor", "3A": "B♭ minor", "4A": "F minor", "5A": "C minor", "6A": "G minor", "7A": "D minor",
   "8A": "A minor", "9A": "E minor", "10A": "B minor", "11A": "F♯ minor", "12A": "D♭ minor", "1B": "B major", "2B": "F♯ major", "3B": "D♭ major",
   "4B": "A♭ major", "5B": "E♭ major", "6B": "B♭ major", "7B": "F major", "8B": "C major", "9B": "G major", "10B": "D major", "11B": "A major", "12B": "E major" };
-const SRC_LABEL = { manual: "entered by hand", apple: "analyzed from the Apple preview", youtube: "analyzed from the YouTube video on Discogs", youtube_search: "analyzed from a YouTube search result" };
+const SRC_LABEL = { manual: "entered by hand", deck: "measured on the turntable", apple: "analyzed from the Apple preview", youtube: "analyzed from the YouTube video on Discogs", youtube_search: "analyzed from a YouTube search result" };
 const mdlg = { rid: null, pos: null, data: null, key: null };
 async function openMeta(rid, pos) {
   Object.assign(mdlg, { rid, pos, data: null });
@@ -2410,7 +2410,11 @@ function renderSettings() {
     <div class="keyex">▶ video linked on Discogs · ▷ full track found by searching YouTube · ♪ Apple preview</div>
     <p class="hint">YouTube's player has to stay visible (at least 200×200) or YouTube may stop it. <b>Audio only</b> streams the same tracks through your Record Hole server instead: no video, pitch is always ready, and each track takes a second or two longer to start.</p></section>
   <section><h3>BPM &amp; key analysis</h3><p>Audio is analyzed on this server's CPU. Apple previews are tried first.</p>
-    <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when there's no Apple preview (most vinyl-only records)</label></section>
+    <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when there's no Apple preview (most vinyl-only records)</label>
+    <p style="margin-top:14px"><b>Scan my collection.</b> Fills in BPM and key from Apple previews for every track that has no BPM. Results stay unconfirmed until you check them or play the record. It never changes a BPM that's already there.</p>
+    <p id="scanInfo" class="hint" role="status">Counting…</p>
+    <div class="setrow"><button class="ghost sm" id="scanTry">Try 30 records</button><button class="ghost sm" id="scanAll">Scan everything</button>
+      <button class="ghost sm hidden" id="scanStop">Stop</button></div></section>
   <section><h3>Formats</h3>
     <label class="check"><input type="checkbox" id="setVinyl" ${vinylOnly() ? "checked" : ""}> Vinyl only: the ♡ pressing picker shows vinyl pressings (other formats one tap away), and 🇺🇸 seller links filter to vinyl</label></section>
   <section><h3>Digging</h3>
@@ -2427,8 +2431,45 @@ function renderSettings() {
     <div class="setrow"><label class="lblx">Leave</label><button class="ghost sm" id="setRemove">Remove me from this Record Hole</button>
       <span class="hint" style="margin:0">Deletes your sets, finds and digital crate here. Nothing on Discogs changes.</span></div>
     <p id="setMsg" class="hint"></p></section>`;
+  renderScan();
   api(`/api/users/${state.uid}/dismissed`).then(r => $("#hiddenCount").textContent = `${r.count} hidden`).catch(() => {});
 }
+let scanWatch = 0, scanLast = "";
+async function renderScan() {
+  const me = ++scanWatch;                      // only the newest watcher keeps running
+  while (me === scanWatch && $("#scanInfo")) {
+    let s, line;
+    try {
+      s = await api(`/api/users/${state.uid}/scan`);
+      line = `${s.confirmed} confirmed · ${s.unconfirmed} from scans · ${s.left} tracks on ${s.left_records} records left to look for (out of ${s.tracks}).`;
+      if (s.checked) line += ` Checked on your decks: ${s.close} of ${s.checked} scans were within 1 BPM.`;
+      if (s.job) line = `${s.mine ? "" : "Someone else's scan is running. "}${(await api(`/api/jobs/${s.job}`)).message}. ${line}`;
+      else if (scanLast) line = `${scanLast} ${line}`;
+    } catch (e) { line = "⚠ " + e.message; }
+    if (me !== scanWatch || !$("#scanInfo")) return;
+    $("#scanInfo").textContent = line;
+    const on = !!s?.job;
+    $("#scanTry").disabled = $("#scanAll").disabled = on || !s?.left;
+    $("#scanStop").classList.toggle("hidden", !on);
+    if (!on) return;
+    await new Promise(r => setTimeout(r, 3000));
+  }
+}
+document.addEventListener("click", async e => {
+  const id = e.target.id;
+  if (!["scanTry", "scanAll", "scanStop"].includes(id)) return;
+  e.target.disabled = true; scanLast = "";
+  try {
+    if (id === "scanStop") { await api(`/api/users/${state.uid}/scan/stop`, { method: "POST" }); scanLast = "Stopped."; }
+    else {
+      const job = await api(`/api/users/${state.uid}/scan`, { method: "POST", body: { records: id === "scanTry" ? 30 : null } });
+      pollJob(job).then(r => { if (r) scanLast = `${r.stopped || "Done."} Found ${r.found} of ${r.looked}; Apple didn't have ${r.missing}.`; })
+        .catch(err => { scanLast = "⚠ " + err.message; }).finally(renderScan);
+    }
+  } catch (err) { scanLast = "⚠ " + err.message; }
+  e.target.disabled = false;
+  renderScan();
+});
 function renderSkSetup() {
   $("#skSetPanel").innerHTML = `<div id="skSet"><p class="hint" style="margin:0 0 10px">Send tracks from your digital crate to <b>slskd</b> on another machine (like your media server). Your own setting, not shared with friends.</p>
     <div class="setrow"><label class="lblx">slskd address</label><input id="skUrl" placeholder="http://dell:5030" style="flex:1;min-width:220px"></div>

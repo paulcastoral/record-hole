@@ -66,6 +66,8 @@ Record Hole works out BPM and key **on your own machine**, using the Essentia au
 
 Analyzed values show with a **~** and "not confirmed yet" until a person checks them (✓ Looks right) or types over them. Analysis **never overwrites a value a person confirmed**. Half/double-time readings are flagged with a one-click fix.
 
+**Scan my collection** (Settings) does this for every track that has no BPM yet, from Apple previews only. It matches more strictly than the dialog (artist, title *and* version have to agree), searches at the pace Apple allows, remembers what Apple doesn't have, and picks up where it left off. The deck trainer confirms scanned BPMs when you play the record; Settings shows how close the scans were.
+
 Values live in Record Hole's own database, **shared by everyone on this server**, never sent to Discogs (it has no BPM/key fields, and machine guesses would pollute it). Every change is logged with who made it and can be undone from the dialog's History.
 
 The Docker image includes ffmpeg, Essentia, yt-dlp and Deno (the JavaScript runtime yt-dlp needs for YouTube). yt-dlp updates itself each time the container starts, because YouTube changes often. **The first build takes a few minutes** because of the audio libraries.

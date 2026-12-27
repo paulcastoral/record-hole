@@ -55,6 +55,9 @@ CREATE TABLE IF NOT EXISTS meta_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT, release_id INTEGER, position TEXT, before TEXT, after TEXT,
   user_id INTEGER, created_at REAL, undone INTEGER DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS scan_miss (
+  release_id INTEGER, position TEXT, at REAL, PRIMARY KEY (release_id, position)
+);
 CREATE TABLE IF NOT EXISTS dcrates (
   id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, created_at REAL
 );
