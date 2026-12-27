@@ -13,6 +13,8 @@ sys.path.insert(0, os.path.dirname(__file__))
 import fake_discogs  # noqa
 from app import discogs  # noqa
 discogs.transport = fake_discogs.transport
+from app import analyze as _analyze  # noqa
+_analyze.find_recco = lambda *a, **k: None      # no internet in tests; test_recco.py has its own copy
 
 from fastapi.testclient import TestClient  # noqa
 from app.main import app  # noqa

@@ -1002,7 +1002,7 @@ function renderSet() {
       <button id="setAdd">＋ Add records</button>
       <button id="setAddTracks" class="ghost">≡ Add tracks</button>
       <button id="setPlay" class="ghost">▶ Play set</button>
-      <button id="setAnalyze" class="ghost" title="Find BPM & key for every chosen track that isn't confirmed yet">⚡ Analyze set</button>
+      <button id="setAnalyze" class="ghost" title="Find BPM & key for every chosen track that's missing one">⚡ Analyze set</button>
       <a href="/api/sets/${s.id}/export.csv"><button class="ghost">Export CSV</button></a>
       <button id="delSet" class="ghost">Delete</button>
     </div>
@@ -1670,7 +1670,7 @@ $("#pBpmBox").onclick = async e => {
     const d = await api(`/api/meta/${r.id}?pos=${encodeURIComponent(q.pos)}`);
     const tt = (r.tracklist || []).find(x => x.position === q.pos);
     if (tt) { tt.bpm = d.bpm; tt.key = d.key; }
-    $("#pNote").textContent = `Heard ${out.analysis.bpm} BPM · ${fmtKey(out.analysis.key) || "?"}. Not right? Tap edit.`;
+    $("#pNote").textContent = `${out.analysis.source === "recco" ? "ReccoBeats has" : "Heard"} ${out.analysis.bpm} BPM · ${fmtKey(out.analysis.key) || "?"}. Not right? Tap edit.`;
     mdlg.rid = r.id; metaChanged();
   } catch (err) { $("#pNote").textContent = "Couldn't analyze this one: " + err.message; }
   $("#pBpmBox").classList.remove("busy"); updatePitchUI();
@@ -2168,7 +2168,7 @@ document.addEventListener("click", async e => {
 const CAM_NAMES = { "1A": "A♭ minor", "2A": "E♭ minor", "3A": "B♭ minor", "4A": "F minor", "5A": "C minor", "6A": "G minor", "7A": "D minor",
   "8A": "A minor", "9A": "E minor", "10A": "B minor", "11A": "F♯ minor", "12A": "D♭ minor", "1B": "B major", "2B": "F♯ major", "3B": "D♭ major",
   "4B": "A♭ major", "5B": "E♭ major", "6B": "B♭ major", "7B": "F major", "8B": "C major", "9B": "G major", "10B": "D major", "11B": "A major", "12B": "E major" };
-const SRC_LABEL = { manual: "entered by hand", deck: "measured on the turntable", apple: "analyzed from the Apple preview", youtube: "analyzed from the YouTube video on Discogs", youtube_search: "analyzed from a YouTube search result" };
+const SRC_LABEL = { manual: "entered by hand", deck: "measured on the turntable", recco: "looked up on ReccoBeats", apple: "analyzed from the Apple preview", youtube: "analyzed from the YouTube video on Discogs", youtube_search: "analyzed from a YouTube search result" };
 const mdlg = { rid: null, pos: null, data: null, key: null };
 async function openMeta(rid, pos) {
   Object.assign(mdlg, { rid, pos, data: null });
@@ -2186,7 +2186,7 @@ function renderMeta(note = "") {
   $("#mdBody").innerHTML = `
     <h3>${esc(tr.position)}&nbsp; ${esc(tr.title || "")}</h3>
     <div class="muted">${esc(tr.artist || "")} · ${esc(tr.record || "")}</div>
-    <p class="mdstatus">${status}${d.src_title ? `<br><span class="hint">Heard: ${d.src_url ? `<a href="${esc(d.src_url)}" target="_blank">${esc(d.src_title)}</a>` : esc(d.src_title)}</span>` : ""}</p>
+    <p class="mdstatus">${status}${d.src_title ? `<br><span class="hint">${d.bpm_src === "recco" || d.key_src === "recco" ? "Matched" : "Heard"}: ${d.src_url ? `<a href="${esc(d.src_url)}" target="_blank">${esc(d.src_title)}</a>` : esc(d.src_title)}</span>` : ""}</p>
     <div class="row" style="gap:8px">
       <input id="mdBpm" placeholder="Tempo (BPM)" value="${esc(d.bpm || "")}" inputmode="decimal">
       <button class="ghost sm" data-x="0.5" title="Half time">½×</button><button class="ghost sm" data-x="2" title="Double time">2×</button>
@@ -2196,8 +2196,8 @@ function renderMeta(note = "") {
     <div class="hint" style="margin:0 0 4px">Minor${store.get("keyNote", "camelot") === "camelot" ? " (A)" : ""}</div><div class="camgrid" id="mdGrid">${grid("A")}</div>
     <div class="hint" style="margin:8px 0 4px">Major${store.get("keyNote", "camelot") === "camelot" ? " (B)" : ""}</div><div class="camgrid">${grid("B")}</div>
     <div class="row mdan">
-      <button id="mdAnalyze" class="ghost">⚡ Analyze the audio</button>
-      <label class="check"><input type="checkbox" id="mdYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube if there's no Apple preview</label>
+      <button id="mdAnalyze" class="ghost">⚡ ${d.bpm_src === "recco" ? "Second opinion from the audio" : "Find BPM &amp; key"}</button>
+      <label class="check"><input type="checkbox" id="mdYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube if nothing else has it</label>
     </div>
     <div id="mdBar" class="progress hidden"><div></div><span></span></div>
     ${note ? `<p class="hint">${note}</p>` : ""}
@@ -2229,7 +2229,7 @@ $("#metaModal").onclick = async e => {
       const a = out.analysis;
       mdlg.data = await api(`/api/meta/${mdlg.rid}?pos=${encodeURIComponent(mdlg.pos)}`); mdlg.key = mdlg.data.key;
       const kept = (mdlg.data.bpm_ok && mdlg.data.bpm != a.bpm) || (mdlg.data.key_ok && mdlg.data.key !== a.key);
-      renderMeta(`Heard ${a.bpm} BPM · ${fmtKey(a.key) || "?"} (${a.key_name || ""}), confidence ${Math.round(a.bpm_conf * 100)}% / ${Math.round(a.key_conf * 100)}%.` +
+      renderMeta(`${a.source === "recco" ? "ReccoBeats has" : "Heard"} ${a.bpm} BPM · ${fmtKey(a.key) || "?"} (${a.key_name || ""})${a.source === "recco" ? "" : `, confidence ${Math.round(a.bpm_conf * 100)}% / ${Math.round(a.key_conf * 100)}%`}.` +
         (kept ? " A confirmed value was kept; type over it to change." : " Check it by ear, then ✓ Looks right."));
       metaChanged();
     } catch (err) { e.target.disabled = false; }
@@ -2409,9 +2409,9 @@ function renderSettings() {
       <button data-l="apple" class="${listenSrc() === "apple" ? "on" : ""}">30s previews · Apple (faster)</button></div>
     <div class="keyex">▶ video linked on Discogs · ▷ full track found by searching YouTube · ♪ Apple preview</div>
     <p class="hint">YouTube's player has to stay visible (at least 200×200) or YouTube may stop it. <b>Audio only</b> streams the same tracks through your Record Hole server instead: no video, pitch is always ready, and each track takes a second or two longer to start.</p></section>
-  <section><h3>BPM &amp; key analysis</h3><p>Audio is analyzed on this server's CPU. Apple previews are tried first.</p>
-    <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when there's no Apple preview (most vinyl-only records)</label>
-    <p style="margin-top:14px"><b>Scan my collection.</b> Fills in BPM and key from Apple previews for every track that has no BPM. Results stay unconfirmed until you check them or play the record. It never changes a BPM that's already there.</p>
+  <section><h3>BPM &amp; key analysis</h3><p>Looked up on ReccoBeats first. If it isn't there, this server works it out from the Apple preview, then YouTube.</p>
+    <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when nothing else has the track (most vinyl-only records)</label>
+    <p style="margin-top:14px"><b>Scan my collection.</b> Fills in BPM and key from ReccoBeats and Apple previews for every track that has no BPM. Results stay unconfirmed until you check them or play the record. It never changes a BPM that's already there.</p>
     <p id="scanInfo" class="hint" role="status">Counting…</p>
     <div class="setrow"><button class="ghost sm" id="scanTry">Try 30 records</button><button class="ghost sm" id="scanAll">Scan everything</button>
       <button class="ghost sm hidden" id="scanStop">Stop</button></div></section>
@@ -2442,7 +2442,7 @@ async function renderScan() {
     try {
       s = await api(`/api/users/${state.uid}/scan`);
       line = `${s.confirmed} confirmed · ${s.unconfirmed} from scans · ${s.left} tracks on ${s.left_records} records left to look for (out of ${s.tracks}).`;
-      if (s.checked) line += ` Checked on your decks: ${s.close} of ${s.checked} scans were within 1 BPM.`;
+      if (s.checked) line += ` Within 1 BPM of your decks: ${[["ReccoBeats", "recco"], ["Apple", "apple"]].map(([n, k]) => [n, s.by_source[k]]).filter(([, v]) => v.checked).map(([n, v]) => `${n} ${v.close} of ${v.checked}`).join(", ")}.`;
       if (s.job) line = `${s.mine ? "" : "Someone else's scan is running. "}${(await api(`/api/jobs/${s.job}`)).message}. ${line}`;
       else if (scanLast) line = `${scanLast} ${line}`;
     } catch (e) { line = "⚠ " + e.message; }
@@ -2463,7 +2463,7 @@ document.addEventListener("click", async e => {
     if (id === "scanStop") { await api(`/api/users/${state.uid}/scan/stop`, { method: "POST" }); scanLast = "Stopped."; }
     else {
       const job = await api(`/api/users/${state.uid}/scan`, { method: "POST", body: { records: id === "scanTry" ? 30 : null } });
-      pollJob(job).then(r => { if (r) scanLast = `${r.stopped || "Done."} Found ${r.found} of ${r.looked}; Apple didn't have ${r.missing}.`; })
+      pollJob(job).then(r => { if (r) scanLast = `${r.stopped || "Done."} Found ${r.found} of ${r.looked} (${r.recco} on ReccoBeats, ${r.apple} from Apple); ${r.missing} weren't on either.${r.recco_off ? " ReccoBeats stopped answering, so run it again later for the rest." : ""}`; })
         .catch(err => { scanLast = "⚠ " + err.message; }).finally(renderScan);
     }
   } catch (err) { scanLast = "⚠ " + err.message; }

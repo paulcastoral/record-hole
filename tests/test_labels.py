@@ -71,7 +71,7 @@ def test_finding_missing_bpms_keeps_what_is_there(monkeypatch):
     db.x("DELETE FROM track_meta WHERE release_id=1003")
     c.get(f"/api/users/{uid}/release/1003")
     main.set_meta(1003, "A1", uid, bpm="118.7", bpm_src="scan", bpm_ok=0)       # a BPM but no key
-    monkeypatch.setattr(analyze, "analyze_track", lambda *a: {"bpm": 90.0, "alt_bpm": None, "key": "8A", "key_name": "A minor",
+    monkeypatch.setattr(analyze, "analyze_track", lambda *a, **k: {"bpm": 90.0, "alt_bpm": None, "key": "8A", "key_name": "A minor",
                                                               "source": "apple", "source_title": "x", "source_url": "y"})
     out = wait(c.post(f"/api/users/{uid}/release/1003/analyze", json={}).json())
     ts = {t["position"]: t for t in c.get(f"/api/users/{uid}/release/1003").json()["tracklist"]}

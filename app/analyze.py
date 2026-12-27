@@ -1,8 +1,9 @@
 """BPM + key from audio, on your own machine (CPU, a few seconds per track).
 
 Sources, in order:
-  1. Apple's public 30-second preview (clean, legit), when the track is on Apple Music.
-  2. YouTube (optional fallback): the track's video linked on Discogs, else a YouTube search.
+  1. ReccoBeats: BPM and key already worked out from the full track. A lookup, no audio involved.
+  2. Apple's public 30-second preview (clean, legit), when the track is on Apple Music.
+  3. YouTube (optional fallback): the track's video linked on Discogs, else a YouTube search.
      Vinyl rips can be a little off-speed, so results are labelled with their source and stay
      "unconfirmed" until a person checks them.
 
@@ -90,6 +91,14 @@ def same_track(artist, title, hit_artist, hit_title):
     return mine == theirs or bool(mine and theirs and len(mine & theirs) / len(mine | theirs) >= 0.6)
 
 
+class LookupBusy(AnalyzeError):
+    """ReccoBeats or Deezer didn't answer, or asked us to slow down. Not the same as 'no such track'."""
+
+    def __init__(self, msg, wait=None):
+        super().__init__(msg)
+        self.wait = wait
+
+
 class AppleBusy(AnalyzeError):
     """Apple asked us to slow down. Not the same as 'no such track'."""
 
@@ -101,6 +110,60 @@ def apple_hits(artist, title):
     if r.status_code in (403, 429) or r.status_code >= 500:
         raise AppleBusy(f"Apple said {r.status_code}")
     return r.json().get("results", [])
+
+
+def _get_json(who, url, params):
+    try:
+        r = httpx.get(url, params=params, timeout=12)
+    except httpx.HTTPError as e:
+        raise LookupBusy(f"Couldn't reach {who}") from e
+    if r.status_code == 429 or r.status_code >= 500:
+        after = r.headers.get("Retry-After", "")
+        raise LookupBusy(f"{who} said {r.status_code}", int(after) if after.isdigit() else None)
+    try:
+        return r.json() if r.status_code == 200 else {}
+    except ValueError as e:
+        raise LookupBusy(f"{who} sent something unreadable") from e
+
+
+def _seconds(d):
+    parts = str(d or "").split(":")
+    return sum(int(p) * 60 ** i for i, p in enumerate(reversed(parts))) if all(p.isdigit() for p in parts) else 0
+
+
+def find_recco(artist, title, length=None):
+    """Ready-made BPM and key from ReccoBeats, or None. Nothing to download or analyze.
+    ReccoBeats only knows recordings by ID (ISRC), so Deezer's free search finds that first. Strict about the version;
+    `length` ("7:12", from Discogs) then picks between, say, the 7" and the 12". Raises LookupBusy if either didn't answer."""
+    words = " ".join(re.sub(r"[^\w\s']", " ", f"{artist} {title or ''}").split())
+    d = _get_json("Deezer", "https://api.deezer.com/search", {"q": words, "limit": 25})
+    if d.get("error"):
+        raise LookupBusy("Deezer asked for a break")
+    want, hits = _seconds(length), {}
+    for h in d.get("data") or []:
+        if h.get("isrc") and same_track(artist, title, (h.get("artist") or {}).get("name"), h.get("title")):
+            hits.setdefault(h["isrc"], h)
+    best = sorted(hits.values(), key=lambda h: abs((h.get("duration") or 0) - want) if want else 0)
+    if want:       # a very different length is a different edit, whatever it's called
+        best = [h for h in best if not h.get("duration") or abs(h["duration"] - want) <= max(45, want * 0.25)]
+    best = best[:5]
+    if not best:
+        return None
+    r = _get_json("ReccoBeats", "https://api.reccobeats.com/v1/audio-features", {"ids": ",".join(h["isrc"] for h in best)})
+    feats = {}
+    for f in r.get("content") or []:
+        if (f.get("tempo") or 0) > 30:
+            feats.setdefault(f.get("isrc"), f)
+    h = next((h for h in best if h["isrc"] in feats), None)
+    if not h:
+        return None
+    f = feats[h["isrc"]]
+    tonic = NOTES[f["key"]] if f.get("key") in range(12) else None
+    res = tidy({"bpm": float(f["tempo"]), "tonic": tonic, "scale": "major" if f.get("mode") == 1 else "minor",
+                "bpm_conf": None, "key_conf": None, "engine": "reccobeats"})
+    if not tonic:
+        res["key_name"] = None
+    return {**res, "source": "recco", "source_title": f'{h["artist"]["name"]} – {h["title"]}', "source_url": h.get("link")}
 
 
 def find_apple_strict(artist, title):
@@ -260,8 +323,17 @@ def analyze_apple(ap):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def analyze_track(artist, title, video_url=None, allow_youtube=True, progress=lambda m: None):
-    """Find audio for a track and analyze it. Returns a dict with bpm, key (Camelot), source info."""
+def analyze_track(artist, title, video_url=None, allow_youtube=True, progress=lambda m: None, length=None, listen=False):
+    """BPM and key (Camelot) with source info: looked up on ReccoBeats, else worked out from audio (Apple, then YouTube).
+    listen: skip the lookup and go by the audio."""
+    if not listen:
+        progress("Looking it up on ReccoBeats")
+        try:
+            res = find_recco(artist, title, length)
+        except LookupBusy:
+            res = None
+        if res:
+            return res
     work = tempfile.mkdtemp(prefix="rh-")
     try:
         progress("Looking for an Apple preview")

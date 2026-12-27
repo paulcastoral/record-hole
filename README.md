@@ -60,13 +60,14 @@ Find records you'll love, starting from your Discogs collection. Runs on your ow
 - Your collection value (min / median / max) from Discogs, and **Past digs** to go back to.
 
 ## BPM & key analysis
-Record Hole works out BPM and key **on your own machine**, using the Essentia audio library on the CPU (a few seconds per track; no GPU or AI service needed).
-1. **Apple's 30-second preview** comes first, used only when the artist and title clearly match. It's clean and legitimate.
-2. **YouTube** is the fallback (on by default; there's a checkbox in the dialog). It uses the track's video linked on Discogs, or a YouTube search if there isn't one. This is where most vinyl-only records will come from. Grabbing YouTube audio is against YouTube's terms, and vinyl rips can run slightly off-speed, so results are clearly labeled with their source.
+Record Hole looks BPM and key up first, and works them out **on your own machine** when it has to (Essentia on the CPU, a few seconds per track; no GPU or AI service needed).
+1. **ReccoBeats** has ready-made BPM and key. It only knows recordings by ID, so Deezer's free search finds that first. Artist, title and version all have to agree, and the track time on Discogs picks between the 7" and the 12". Only the artist and title are sent.
+2. **Apple's 30-second preview**, used only when the artist and title clearly match.
+3. **YouTube** is the last resort (on by default; there's a checkbox in the dialog). It uses the track's video linked on Discogs, or a YouTube search if there isn't one. This is where most vinyl-only records will come from. Grabbing YouTube audio is against YouTube's terms, and vinyl rips can run slightly off-speed, so results are clearly labeled with their source.
 
 Analyzed values show with a **~** and "not confirmed yet" until a person checks them (✓ Looks right) or types over them. Analysis **never overwrites a value a person confirmed**. Half/double-time readings are flagged with a one-click fix.
 
-**Scan my collection** (Settings) does this for every track that has no BPM yet, from Apple previews only. It matches more strictly than the dialog (artist, title *and* version have to agree), searches at the pace Apple allows, remembers what Apple doesn't have, and picks up where it left off. The deck trainer confirms scanned BPMs when you play the record; Settings shows how close the scans were.
+**Scan my collection** (Settings) does this for every track that has no BPM yet, from ReccoBeats, then Apple previews. It matches more strictly than the dialog (artist, title *and* version have to agree), searches at the pace Apple allows, remembers what neither has, and picks up where it left off. The deck trainer confirms scanned BPMs when you play the record; Settings shows how close the scans were.
 
 Values live in Record Hole's own database, **shared by everyone on this server**, never sent to Discogs (it has no BPM/key fields, and machine guesses would pollute it). Every change is logged with who made it and can be undone from the dialog's History.
 

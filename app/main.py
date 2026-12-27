@@ -891,14 +891,17 @@ class AnalyzeReq(BaseModel):
     overwrite: bool = False      # replace values a person confirmed
 
 
-def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: None, keep=False):
-    """keep: only fill in what's missing, leaving even unconfirmed values alone."""
+def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: None, keep=False, by_hand=False):
+    """keep: only fill in what's missing, leaving even unconfirmed values alone.
+    by_hand: you asked for this track, so if its BPM came from ReccoBeats, listen to the audio for a second opinion."""
     from . import analyze
     c, t = track_info(rid, pos)
     if not t:
         raise ValueError("No tracklist for this record yet. Open it once so its details load.")
     artist = t.get("artist") or c.get("artist") or ""
-    res = analyze.analyze_track(artist, t["title"], t.get("video"), allow_youtube, progress)
+    cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+    res = analyze.analyze_track(artist, t["title"], t.get("video"), allow_youtube, progress, length=t.get("duration"),
+                                listen=bool(by_hand and cur and cur["bpm_src"] == "recco"))
     cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
     vals = {"src_title": res["source_title"], "src_url": res["source_url"]}
     has = lambda col, ok: cur and (cur[ok] or (keep and cur[col]))
@@ -915,26 +918,28 @@ def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: Non
 def analyze_meta(uid: int, rid: int, pos: str, body: AnalyzeReq):
     user_or_404(uid)
     return run_job(lambda p: _analyze_one(uid, rid, pos, body.allow_youtube, body.overwrite,
-                                          lambda m: p(0.5, m)))
+                                          lambda m: p(0.5, m), by_hand=True))
 
 
-# ---- scan a whole collection from Apple previews, gently, in the background
+# ---- scan a whole collection (ReccoBeats, then Apple previews), gently, in the background
 SCAN = {"job": None, "stop": False, "uid": None}
 SCAN_LOCK = threading.Lock()
+RECCO_GAP = 0.6       # neither ReccoBeats nor Deezer needs a key, so keep it light
+RECCO_WAITS = (3, 10, 30)
 APPLE_GAP = 3.2       # seconds between searches: Apple allows about 20 a minute
 APPLE_WAITS = (4, 8, 20, 60, 120, 300)   # after a refusal; they often come singly, so start short
 
 
 def scan_todo(uid):
-    """(release_id, position) still without a BPM and not already known to be missing from Apple. Whole records together, in a
+    """(release_id, position) still without a BPM and not already known to be missing everywhere. Whole records together, in a
     fixed shuffled order, so a small trial is a fair sample of the collection."""
     have = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM track_meta WHERE bpm IS NOT NULL")}
-    miss = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM scan_miss")}
+    miss = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM scan_miss WHERE recco=1")}
     rows = {}
     for t in tracks(uid, "collection", "", 10 ** 9)["tracks"]:
         k = (t["release_id"], t["position"])
         if t["position"] and t["title"] and k not in have and k not in miss:
-            rows.setdefault(t["release_id"], []).append((t["position"], t["artist"] or "", t["title"]))
+            rows.setdefault(t["release_id"], []).append((t["position"], t["artist"] or "", t["title"], t.get("duration") or ""))
     return sorted(rows.items(), key=lambda r: (r[0] * 2654435761) % 2 ** 32)
 
 
@@ -942,19 +947,23 @@ def scan_todo(uid):
 def scan_status(uid: int):
     user_or_404(uid)
     ts = [t for t in tracks(uid, "collection", "", 10 ** 9)["tracks"] if t["position"]]
-    checked = [(float(json.loads(h["before"])["bpm"]), float(json.loads(h["after"])["bpm"])) for h in db.q(
-        "SELECT before, after FROM meta_log WHERE undone=0 AND before LIKE '%\"bpm_src\": \"apple\"%' AND after LIKE '%\"bpm_src\": \"deck\"%'")]
+    checked = {"recco": [], "apple": []}      # scanned BPMs you've since played on the turntable: were they right?
+    for h in db.q("SELECT before, after FROM meta_log WHERE undone=0 AND after LIKE '%\"bpm_src\": \"deck\"%'"):
+        a, b = json.loads(h["before"]), json.loads(h["after"])
+        if a.get("bpm_src") in checked and a.get("bpm") and b.get("bpm"):
+            checked[a["bpm_src"]].append(abs(float(a["bpm"]) - float(b["bpm"])) <= 1)
     todo = scan_todo(uid)
     running = SCAN["job"] and SCAN["job"]["status"] == "running"
     return {"job": SCAN["job"]["id"] if running else None, "mine": SCAN["uid"] == uid, "tracks": len(ts),
             "confirmed": sum(1 for t in ts if t["bpm"] and t["bpm_ok"]), "unconfirmed": sum(1 for t in ts if t["bpm"] and not t["bpm_ok"]),
             "left": sum(len(v) for _, v in todo), "left_records": len(todo),
-            "checked": len(checked), "close": sum(1 for a, b in checked if abs(a - b) <= 1)}
+            "checked": sum(len(v) for v in checked.values()), "close": sum(sum(v) for v in checked.values()),
+            "by_source": {k: {"checked": len(v), "close": sum(v)} for k, v in checked.items()}}
 
 
 class ScanReq(BaseModel):
     records: int | None = None    # how many records to try; None = all of them
-    retry: bool = False           # look again for tracks Apple didn't have last time
+    retry: bool = False           # look again for tracks nobody had last time
 
 
 @app.post("/api/users/{uid}/scan")
@@ -962,63 +971,94 @@ def start_scan(uid: int, body: ScanReq):
     user_or_404(uid)
     from . import analyze
 
+    class Stopped(Exception):
+        pass
+
+    def pause(seconds):
+        until = time.time() + seconds
+        while time.time() < until:
+            if SCAN["stop"]:
+                raise Stopped("You stopped it.")
+            time.sleep(min(0.2, seconds))
+        if SCAN["stop"]:
+            raise Stopped("You stopped it.")
+
     def work(progress):
         if body.retry:
             db.x("DELETE FROM scan_miss WHERE release_id IN (SELECT release_id FROM items WHERE user_id=? AND kind='collection')", (uid,))
-        todo = scan_todo(uid)[:body.records]
-        flat = [(rid, *t) for rid, ts in todo for t in ts]
-        out = {"looked": 0, "found": 0, "missing": 0, "failed": 0, "stopped": None}
-        bad, last, seen = 0, 0.0, {}      # seen: the same track on another pressing isn't looked up twice
-        for n, (rid, pos, artist, title) in enumerate(flat):
-            left = (len(flat) - n) * (APPLE_GAP + 1.5) / 60
-            progress(n / len(flat), f"{n + 1} of {len(flat)} · {artist} – {title} · about {max(1, round(left))} min left")
-            ap, res, same = None, None, (artist.lower(), title.lower())
-            if same in seen:
-                ap, res = seen[same]
-            for attempt in range(0 if same in seen else len(APPLE_WAITS)):
-                while time.time() - last < APPLE_GAP and not SCAN["stop"]:
-                    time.sleep(min(0.2, APPLE_GAP))
-                if SCAN["stop"]:
-                    out["stopped"] = "You stopped it."
-                    return out
-                last = time.time()
+        flat = [(rid, *t) for rid, ts in scan_todo(uid)[:body.records] for t in ts]
+        out = {"looked": 0, "found": 0, "recco": 0, "apple": 0, "missing": 0, "failed": 0, "stopped": None, "recco_off": False}
+        last = {"recco": 0.0, "apple": 0.0}
+        seen, bad, began = {}, 0, time.time()      # seen: the same track on another pressing isn't looked up twice
+        where = ""
+
+        def ask(who, gap, waits, call):
+            """One polite request: keeps its distance, and waits longer each time it's refused."""
+            for n, wait in enumerate((*waits, None)):
+                pause(max(0, gap - (time.time() - last[who])))
+                last[who] = time.time()
                 try:
-                    ap = analyze.find_apple_strict(artist, title)
-                    break
-                except (analyze.AppleBusy, httpx.HTTPError, ValueError):
-                    if attempt == len(APPLE_WAITS) - 1:
-                        out["stopped"] = "Apple stopped answering. Run it again later and it picks up from here."
-                        return out
-                    wait = APPLE_WAITS[attempt]
+                    return call()
+                except (analyze.LookupBusy, analyze.AppleBusy, httpx.HTTPError, ValueError) as e:
+                    if wait is None:
+                        raise
+                    wait = max(wait, min(getattr(e, "wait", None) or 0, 120))
                     if wait >= 20:
-                        progress(n / len(flat), f"{n + 1} of {len(flat)} · Apple asked for a break. Trying again in {wait} seconds")
-                    until = time.time() + wait
-                    while time.time() < until and not SCAN["stop"]:
-                        time.sleep(0.2)
-            out["looked"] += 1
-            seen.setdefault(same, (ap, None))
-            if not ap:
-                db.x("INSERT OR REPLACE INTO scan_miss VALUES (?,?,?)", (rid, pos, time.time()))
-                out["missing"] += 1
-                continue
+                        progress(out["looked"] / len(flat), f"{where} · asked to take a break. Trying again in {wait} seconds")
+                    pause(wait)
+
+        def look(artist, title, length):
+            if not out["recco_off"]:
+                try:
+                    res = ask("recco", RECCO_GAP, RECCO_WAITS, lambda: analyze.find_recco(artist, title, length))
+                    if res:
+                        return res
+                except analyze.LookupBusy:
+                    out["recco_off"] = True         # carry on with Apple; these get another look next time
             try:
-                res = res or analyze.analyze_apple(ap)
-                seen[same], bad = (ap, res), 0
-            except Exception as e:  # one bad preview shouldn't stop the scan, but a broken setup should
-                traceback.print_exc()
-                out["failed"], bad = out["failed"] + 1, bad + 1
-                if bad >= 8:
-                    raise ValueError(f"Stopped after 8 failures in a row: {e}") from e
-                continue
-            cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
-            if cur and cur["bpm"]:
-                continue              # someone filled it in while we were listening
-            vals = {"src_title": res["source_title"], "src_url": res["source_url"], "bpm": f'{res["bpm"]:g}', "bpm_src": "apple",
-                    "bpm_ok": 0, "alt_bpm": f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None}
-            if res.get("key") and not (cur and cur["mkey"]):
-                vals.update(mkey=res["key"], key_src="apple", key_ok=0, key_name=res["key_name"])
-            set_meta(rid, pos, None, **vals)
-            out["found"] += 1
+                ap = ask("apple", APPLE_GAP, APPLE_WAITS, lambda: analyze.find_apple_strict(artist, title))
+            except (analyze.AppleBusy, httpx.HTTPError, ValueError) as e:
+                raise Stopped("Apple stopped answering. Run it again later and it picks up from here.") from e
+            return analyze.analyze_apple(ap) if ap else None
+
+        try:
+            for n, (rid, pos, artist, title, length) in enumerate(flat):
+                each = (time.time() - began) / n if n >= 10 else 3
+                where = f"{n + 1} of {len(flat)}"
+                progress(n / len(flat), f"{where} · {artist} – {title} · about {max(1, round((len(flat) - n) * each / 60))} min left")
+                same = (artist.lower(), title.lower(), length)
+                try:
+                    if same not in seen:
+                        seen[same] = look(artist, title, length)
+                    res, bad = seen[same], 0
+                except Stopped:
+                    raise
+                except Exception as e:  # one bad preview shouldn't stop the scan, but a broken setup should
+                    traceback.print_exc()
+                    out["looked"], out["failed"], bad = out["looked"] + 1, out["failed"] + 1, bad + 1
+                    if bad >= 8:
+                        raise ValueError(f"Stopped after 8 failures in a row: {e}") from e
+                    continue
+                out["looked"] += 1
+                if not res:
+                    db.x("INSERT OR REPLACE INTO scan_miss(release_id, position, at, recco) VALUES (?,?,?,?)",
+                         (rid, pos, time.time(), 0 if out["recco_off"] else 1))
+                    out["missing"] += 1
+                    continue
+                cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+                if cur and cur["bpm"]:
+                    continue              # someone filled it in meanwhile
+                src = res["source"]
+                vals = {"src_title": res["source_title"], "src_url": res["source_url"], "bpm": f'{res["bpm"]:g}', "bpm_src": src,
+                        "bpm_ok": 0, "alt_bpm": f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None}
+                if res.get("key") and not (cur and cur["mkey"]):
+                    vals.update(mkey=res["key"], key_src=src, key_ok=0, key_name=res["key_name"])
+                set_meta(rid, pos, None, **vals)
+                out["found"] += 1
+                out[src] += 1
+        except Stopped as e:
+            out["stopped"] = str(e)
+            return out
         progress(1.0, f"Found {out['found']} of {len(flat)}")
         return out
 
@@ -1042,13 +1082,13 @@ def analyze_set(sid: int, body: AnalyzeReq):
     s = get_set(sid)
 
     def work(progress):
-        todo = [i for i in s["items"] if i["track_position"] and not (i.get("meta") and i["meta"].get("bpm_ok") and i["meta"].get("key_ok"))]
+        todo = [i for i in s["items"] if i["track_position"] and not (i.get("bpm") and i.get("key"))]
         done, failed = 0, []
         for n, it in enumerate(todo):
             label = f'{it["artist"]} – {it["track_title"] or it["title"]}'
             progress(n / max(len(todo), 1), f"{n + 1}/{len(todo)} · {label}")
             try:
-                _analyze_one(s["user_id"], it["id"], it["track_position"], body.allow_youtube, False)
+                _analyze_one(s["user_id"], it["id"], it["track_position"], body.allow_youtube, False, keep=True)
                 done += 1
             except Exception as e:  # keep going: one bad track shouldn't stop the set
                 failed.append({"id": it["id"], "label": label, "error": str(e)[:160]})

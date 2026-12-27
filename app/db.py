@@ -101,6 +101,8 @@ def conn():
                 _conn.execute("ALTER TABLE digital ADD COLUMN sort REAL")
             if "pos" not in {r[1] for r in _conn.execute("PRAGMA table_info(dcrate_items)")}:
                 _conn.execute("ALTER TABLE dcrate_items ADD COLUMN pos REAL")
+            if "recco" not in {r[1] for r in _conn.execute("PRAGMA table_info(scan_miss)")}:
+                _conn.execute("ALTER TABLE scan_miss ADD COLUMN recco INTEGER DEFAULT 0")     # 1 = ReccoBeats was asked too
             if "whole" not in dg:
                 _conn.execute("ALTER TABLE digital ADD COLUMN whole INTEGER DEFAULT 0")
             for col in ("slsk_user", "slsk_file", "slsk_name", "slsk_size", "slsk_state", "slsk_pct", "slsk_at"):

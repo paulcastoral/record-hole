@@ -200,7 +200,7 @@ def scan(uid, monkeypatch):
         return {"url": "x", "title": title, "page": "p"} if title == "Original Mix" else None
     monkeypatch.setattr(analyze, "find_apple_strict", find)
     monkeypatch.setattr(analyze, "analyze_apple", lambda ap: {"bpm": 120.4, "alt_bpm": None, "key": "8A", "key_name": "A minor",
-                                                              "source_title": ap["title"], "source_url": ap["page"]})
+                                                              "source_title": ap["title"], "source_url": ap["page"], "source": "apple"})
     db.x("DELETE FROM track_meta WHERE release_id IN (1003, 1004)")
     db.x("DELETE FROM scan_miss")
     db.x("DELETE FROM meta_log")
