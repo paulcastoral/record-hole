@@ -173,6 +173,7 @@
   <section id="view-library" class="view hidden">
     <div class="ctabs" id="libTabs">
       <button data-kind="collection" class="on">Collection</button><button data-kind="want">Wantlist</button><button data-kind="found">Found</button>
+      <button id="goAttn">Needs attention <span id="attnN" class="attnn hidden"></span></button>
     </div>
     <a class="credit" href="https://www.discogs.com" target="_blank">Data provided by Discogs.</a>
     <p id="libSummary" class="muted libsum"></p>
@@ -187,6 +188,16 @@
     <div id="libStyles" class="stylebar"></div>
     <div id="libCount" class="mono muted" style="font-size:12px;margin:2px 0 10px"></div>
     <div id="library" class="tiles"></div>
+  </section>
+
+  <!-- tracks with a missing or doubtful BPM/key -->
+  <section id="view-attention" class="view hidden">
+    <div class="attnhead"><h2>Needs attention</h2><p id="attnSum" class="muted" role="status"></p></div>
+    <div class="ctabs" id="attnTabs"><button data-t="check">Check BPM</button><button data-t="no_bpm">No BPM</button><button data-t="no_key">No key</button></div>
+    <p id="attnHint" class="hint"></p>
+    <div class="libbar"><input id="attnQ" placeholder="🔍  Search artists, records and tracks" aria-label="Search this list"></div>
+    <div id="attnMsg" class="hint" role="status"></div>
+    <div id="attnList"></div>
   </section>
 
   <!-- digital crate -->

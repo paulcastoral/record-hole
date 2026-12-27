@@ -852,6 +852,7 @@ class MetaEdit(BaseModel):
     bpm: str | None = None        # "" clears
     key: str | None = None        # Camelot, "" clears
     confirm: bool = False         # confirm the analyzed values as they are
+    confirm_bpm: bool = False     # confirm just the BPM
     deck: bool = False            # this BPM was measured on a turntable: confirms it, leaves the key alone
 
 
@@ -868,6 +869,8 @@ def edit_meta(uid: int, rid: int, pos: str, body: MetaEdit):
     if body.key is not None and body.key != (cur["mkey"] if cur else None):
         k = body.key.strip().upper()
         vals.update(mkey=k or None, key_src="manual" if k else None, key_ok=1 if k else 0, key_name=None)
+    if body.confirm_bpm and cur and cur["bpm"] and "bpm" not in vals:
+        vals.update(bpm_ok=1, alt_bpm=None)
     if body.confirm:
         if (vals.get("bpm") if "bpm" in vals else cur and cur["bpm"]):
             vals["bpm_ok"] = 1
@@ -1719,7 +1722,8 @@ def tracks(uid: int, src: str = "collection", q: str = "", limit: int = 300):
         c = card(rid)
         for t in c.get("tracklist") or []:
             row = {"release_id": rid, "position": t["position"], "title": t["title"],
-                   "artist": t.get("artist") or c.get("artist"), "record": c.get("title"), "label": c.get("label"),
+                   "artist": t.get("artist") or c.get("artist"), "record": c.get("title"), "record_artist": c.get("artist"),
+                   "label": c.get("label"), "alt_bpm": t.get("alt_bpm"),
                    "catno": c.get("catno"), "year": c.get("year"), "duration": t.get("duration"),
                    "bpm": t.get("bpm"), "bpm_ok": t.get("bpm_ok"), "key": t.get("key"), "video": t.get("video"), "thumb": c.get("thumb"),
                    "styles": c.get("styles")}
@@ -1729,6 +1733,14 @@ def tracks(uid: int, src: str = "collection", q: str = "", limit: int = 300):
             out.append(row)
     out.sort(key=lambda r: (not (r["bpm"] or r["key"]), (r["artist"] or "").lower(), r["record"] or "", r["position"] or ""))
     return {"total": len(out), "tracks": out[:limit]}
+
+
+@app.get("/api/users/{uid}/attention")
+def needs_attention(uid: int):
+    """Tracks in the collection with no BPM or key, or a scanned BPM that looks wrong."""
+    from . import attention
+    user_or_404(uid)
+    return attention.find(tracks(uid, "collection", "", 10 ** 9)["tracks"])
 
 
 @app.get("/api/users/{uid}/sets")

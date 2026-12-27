@@ -173,10 +173,11 @@ function show(view) {
   if (view !== "search" && view !== "setup") navPush({ view });
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== `view-${view}`));
   $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
-  if (view === "library") loadLibrary();
+  if (view === "library") { loadLibrary(); const u = state.uid; api(`/api/users/${u}/attention`).then(d => u === state.uid && attnBadge(d)).catch(() => {}); }
   if (view === "sets") loadSets();
   if (view === "digital") loadDigital();
   if (view === "settings") renderSettings();
+  if (view === "attention") loadAttention();
   if (view === "home") renderHome();
   if (view === "dig" && state.dig) renderResults();   // pick up notation/theme changes
   if (view === "search") $("#sQ").focus();
@@ -740,7 +741,7 @@ async function loadLibrary() {
     api(`/api/users/${state.uid}/found`)]);
   lib.all = { collection: c, want: w, found: f };
   state.lib = [...c, ...w, ...f];
-  $$("#libTabs button").forEach(b => {
+  $$("#libTabs [data-kind]").forEach(b => {
     const n = lib.all[b.dataset.kind].length;
     b.textContent = `${{ collection: "Collection", want: "Wantlist", found: "Found" }[b.dataset.kind]} · ${n}`;
     b.classList.toggle("on", b.dataset.kind === lib.kind);
@@ -785,7 +786,7 @@ $("#libFilter").oninput = renderLibrary;
 $("#libSort").onchange = renderLibrary;
 $("#libShuffle").onclick = () => { lib.seed = Math.random(); $("#libSort").value = "shuffle"; renderLibrary(); };
 $("#libStyles").onclick = e => { const b = e.target.closest("button"); if (!b) return; const n = b.dataset.s; lib.styles.has(n) ? lib.styles.delete(n) : lib.styles.add(n); renderLibrary(); };
-$$("#libTabs button").forEach(b => b.onclick = () => { lib.kind = b.dataset.kind; lib.styles.clear(); $$("#libTabs button").forEach(x => x.classList.toggle("on", x === b)); renderLibrary(); });
+$$("#libTabs [data-kind]").forEach(b => b.onclick = () => { lib.kind = b.dataset.kind; lib.styles.clear(); $$("#libTabs [data-kind]").forEach(x => x.classList.toggle("on", x === b)); renderLibrary(); });
 $("#library").onclick = e => { const t = e.target.closest(".tile"); if (t) openRecord(lib.all[lib.kind].find(r => r.id === Number(t.dataset.id)), lib.kind); };
 
 // ---------------------------------------------------------------- record sheet (any record, from anywhere)
@@ -2260,7 +2261,89 @@ async function metaChanged() {
   if (press && !$("#pressModal").classList.contains("hidden")) { for (const k of Object.keys(press.open)) { const o = press.open[k]; if (o && o !== "loading") { const f = await api(`/api/users/${state.uid}/release/${k}`); o.tracklist = f.tracklist; } } renderPressings(); }
   if (state.view === "dig") { const r = state.dig?.results?.find(x => x.id === mdlg.rid); if (r) { await refill(r); rerenderCard(r); } }
   if (!$("#trkModal").classList.contains("hidden")) loadTracks();
+  if (state.view === "attention") loadAttention();
 }
+
+// ---------------------------------------------------------------- needs attention
+const attn = { tab: null, d: null, q: "", busy: new Set(), run: 0 };
+const ATTN_HINT = {
+  check: "Scanned BPMs that look wrong, usually counted at half or double speed. Play the track, tap along, then pick one.",
+  no_bpm: "Neither ReccoBeats nor Apple had these. Find what's missing also tries YouTube. Or pull the record and play it with the trainer.",
+  no_key: "These have a BPM but no key. The trainer can't hear keys, so look them up here or set them by ear.",
+};
+async function loadAttention() {
+  const run = ++attn.run, uid = state.uid;
+  if (attn.uid !== uid) { attn.uid = uid; attn.d = null; attn.tab = null; attn.busy.clear(); $("#attnMsg").textContent = ""; $("#attnList").innerHTML = ""; $("#attnSum").textContent = "Looking through your tracks…"; }
+  try { const d = await api(`/api/users/${uid}/attention`); if (run !== attn.run || uid !== state.uid) return; attn.d = d; }
+  catch (e) { if (run === attn.run) $("#attnSum").textContent = "⚠ " + e.message; return; }
+  attnBadge(attn.d);
+  attn.tab ||= ["check", "no_bpm", "no_key"].find(t => attn.d[t].length) || "check";
+  renderAttention();
+}
+const attnBadge = d => { const n = d.check.length + [...d.no_bpm, ...d.no_key].reduce((s, r) => s + r.tracks.length, 0); $("#attnN").textContent = n.toLocaleString(); $("#attnN").classList.toggle("hidden", !n); };
+const attnCount = t => t === "check" ? attn.d.check.length : attn.d[t].reduce((n, r) => n + r.tracks.length, 0);
+function renderAttention() {
+  const d = attn.d; if (!d) return;
+  $("#attnSum").textContent = `${d.with_bpm.toLocaleString()} of ${d.tracks.toLocaleString()} tracks have a BPM. ${d.confirmed.toLocaleString()} confirmed.`;
+  $$("#attnTabs button").forEach(b => { b.classList.toggle("on", b.dataset.t === attn.tab); b.innerHTML = `${{ check: "Check BPM", no_bpm: "No BPM", no_key: "No key" }[b.dataset.t]} <span class="attnn">${attnCount(b.dataset.t)}</span>`; });
+  $("#attnHint").textContent = ATTN_HINT[attn.tab];
+  const words = attn.q.toLowerCase().split(/\s+/).filter(Boolean), hit = (...v) => { const s = v.join(" ").toLowerCase(); return words.every(w => s.includes(w)); };
+  const play = t => `<button class="ghost sm attnplay" data-a="play" data-r="${t.release_id}" data-p="${esc(t.position)}" aria-label="Play ${esc(t.title)}">▶</button>`;
+  const none = `<p class="empty">${words.length ? "Nothing here matches that search." : attn.tab === "check" ? "No BPMs look wrong." : "Nothing missing here."}</p>`;
+  if (attn.tab === "check") {
+    $("#attnList").innerHTML = d.check.filter(t => hit(t.artist, t.record, t.title, t.label, t.catno)).map(t => `<div class="attnrow" data-r="${t.release_id}" data-p="${esc(t.position)}">
+      ${play(t)}<span class="attnart" data-a="open">${thumbOr(t.thumb, t.label, "tthumb")}</span>
+      <div class="attnwhat"><b>${esc(t.position)}&nbsp; ${esc(t.title)}</b><small>${esc(t.artist)} · ${esc(t.record)}</small><small class="attnwhy">${esc(t.why)}</small></div>
+      <div class="attndo"><button class="ghost sm" data-a="keep" title="This BPM is right">Keep ${esc(t.bpm)}</button>${t.suggest ? `<button class="sm" data-a="use" data-v="${esc(t.suggest)}" title="Change it to ${esc(t.suggest)}">Use ${esc(t.suggest)}</button>` : ""}
+        <button class="ghost sm" data-a="edit">Edit</button></div></div>`).join("") || none;
+    return;
+  }
+  $("#attnList").innerHTML = d[attn.tab].filter(r => hit(r.record_artist, r.record, r.label, r.catno, ...r.tracks.map(t => `${t.artist} ${t.title}`))).map(r => `<div class="attnrec" data-r="${r.release_id}">
+      <div class="attnrow"><span class="attnart" data-a="open">${thumbOr(r.thumb, r.label, "tthumb")}</span>
+        <div class="attnwhat" data-a="open"><b>${esc(r.record_artist)} — ${esc(r.record)}</b><small>${esc([r.label, r.catno, r.year].filter(Boolean).join(" · "))} · ${r.tracks.length} of ${r.of} missing</small></div>
+        <div class="attndo"><button class="ghost sm" data-a="find" ${attn.busy.has(r.release_id) ? "disabled" : ""}>${attn.busy.has(r.release_id) ? "Looking…" : "⚡ Find what's missing"}</button></div></div>
+      ${r.tracks.map(t => `<div class="attntrk" data-p="${esc(t.position)}">${play(t)}<span class="pos">${esc(t.position)}</span><span class="tt">${esc(t.title)}${t.artist && t.artist !== r.record_artist ? ` <i>${esc(t.artist)}</i>` : ""}</span>
+        ${t.bpm ? `<span class="mono">${esc(t.bpm)}</span>` : ""}<button class="ghost sm" data-a="edit">${t.bpm ? "Set key" : "Set BPM"}</button></div>`).join("")}</div>`).join("") || none;
+}
+$("#goAttn").onclick = () => show("attention");
+$("#attnTabs").onclick = e => { const b = e.target.closest("[data-t]"); if (b && attn.d) { attn.tab = b.dataset.t; $("#attnMsg").textContent = ""; renderAttention(); } };
+$("#attnQ").oninput = e => { attn.q = e.target.value; renderAttention(); };
+$("#attnList").onclick = async e => {
+  const b = e.target.closest("[data-a]"); if (!b) return;
+  const rid = Number(b.closest("[data-r]").dataset.r), pos = b.closest("[data-p]")?.dataset.p, uid = state.uid, a = b.dataset.a;
+  const all = [...attn.d.check, ...attn.d.no_bpm.flatMap(r => r.tracks), ...attn.d.no_key.flatMap(r => r.tracks)];
+  const t = all.find(x => x.release_id === rid && (!pos || x.position === pos)) || {};
+  const grp = [...attn.d.no_bpm, ...attn.d.no_key].find(r => r.release_id === rid);
+  const r = { id: rid, artist: grp?.record_artist || t.artist, title: t.record, thumb: t.thumb, label: t.label, year: t.year };
+  try {
+    if (a === "edit") return await openMeta(rid, pos);
+    if (a === "open") return await openRecord(r, "collection");
+    if (a === "play") { await fillRecord(r); const x = (r.tracklist || []).find(x => x.position === pos); return x && playTrack(r, x); }
+    if (a === "keep" || a === "use") {
+      b.closest(".attndo").querySelectorAll("button").forEach(x => { x.disabled = true; });
+      await api(`/api/users/${uid}/meta/${rid}?pos=${encodeURIComponent(pos)}`, { method: "POST", body: a === "keep" ? { confirm_bpm: true } : { bpm: b.dataset.v } });
+      $("#attnMsg").innerHTML = `✓ ${esc(t.title)}: ${esc(a === "keep" ? t.bpm : b.dataset.v)} BPM confirmed. <a href="#" id="attnUndo" data-r="${rid}" data-p="${esc(pos)}">Undo</a>`;
+      return await loadAttention();
+    }
+    if (a === "find") {
+      attn.busy.add(rid); renderAttention();
+      try {
+        const out = await pollJob(await api(`/api/users/${uid}/release/${rid}/analyze`, { method: "POST", body: { allow_youtube: store.get("allowYT", true) } }));
+        if (uid === state.uid) $("#attnMsg").textContent = `${t.record}: found ${out.found}.${out.failed.length ? ` Couldn't find ${out.failed.map(f => f.position).join(", ")}.` : ""}`;
+      } finally { attn.busy.delete(rid); }
+      if (uid === state.uid && state.view === "attention") await loadAttention();
+    }
+  } catch (err) { $("#attnMsg").textContent = "⚠ " + err.message; if (state.view === "attention") renderAttention(); }
+};
+$("#attnMsg").onclick = async e => {
+  if (e.target.id !== "attnUndo") return;
+  e.preventDefault();
+  try {
+    const h = (await api(`/api/meta/${e.target.dataset.r}?pos=${encodeURIComponent(e.target.dataset.p)}`)).history.find(x => !x.undone);
+    if (h) await api(`/api/meta/undo/${h.id}`, { method: "POST" });
+    $("#attnMsg").textContent = "Undone."; await loadAttention();
+  } catch (err) { $("#attnMsg").textContent = "⚠ " + err.message; }
+};
 
 // ---------------------------------------------------------------- printed label
 const LAB_SIZES = [[4, 6], [4, 3], [4, 2], [4, 1], [3.5, 1.4], [3, 2], [3, 1], [2.25, 1.25]];
