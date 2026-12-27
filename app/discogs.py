@@ -79,7 +79,8 @@ class Discogs:
         self.cached = 0
 
     # -- plumbing -----------------------------------------------------------
-    def _req(self, method, path, params=None):
+    def _req(self, method, path, params=None, once=False):
+        """once: don't repeat after a timeout or server error, for calls that would add something twice."""
         lim = _limiter(self.token)
         for attempt in range(4):
             lim.wait()
@@ -87,11 +88,13 @@ class Discogs:
             try:
                 r = self.client.request(method, path, params=params)
             except httpx.TransportError as e:      # timeout or dropped connection: one hiccup shouldn't sink a long sync
+                if once:
+                    raise DiscogsError("Discogs didn't answer in time, so it may or may not have gone through. Check your Discogs collection before trying again.") from e
                 if attempt >= 2:
                     raise DiscogsError(f"Couldn't reach Discogs ({type(e).__name__}). Try again in a minute.") from e
                 time.sleep(RETRY_WAIT * (attempt + 1))
                 continue
-            if r.status_code >= 500 and attempt < 2:
+            if r.status_code >= 500 and attempt < 2 and not once:
                 time.sleep(RETRY_WAIT * (attempt + 1))
                 continue
             if r.status_code == 429:
@@ -156,6 +159,16 @@ class Discogs:
 
     def remove_want(self, username, release_id):
         return self._req("DELETE", f"/users/{username}/wants/{release_id}")
+
+    def add_to_collection(self, username, release_id):
+        """Adds one copy to Uncategorized (folder 1). Returns its instance id, needed to take it back out."""
+        got = self._req("POST", f"/users/{username}/collection/folders/1/releases/{release_id}", once=True)
+        if not got:
+            raise DiscogsError("Discogs couldn't find that release.")
+        return got.get("instance_id")
+
+    def remove_from_collection(self, username, release_id, instance_id):
+        return self._req("DELETE", f"/users/{username}/collection/folders/1/releases/{release_id}/instances/{instance_id}")
 
     # -- public data (cached, shared) --------------------------------------
     def release(self, release_id, fetch=True):

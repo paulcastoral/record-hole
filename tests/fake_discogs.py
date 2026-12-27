@@ -92,6 +92,9 @@ def page(items, req, key):
     return {"pagination": {"page": p, "pages": max(1, -(-len(items) // per))}, key: chunk}
 
 
+ADDED = []
+
+
 def handler(req: httpx.Request):
     calls["n"] += 1
     path = req.url.path
@@ -109,6 +112,10 @@ def handler(req: httpx.Request):
     m = re.match(r"/users/\w+/wants/(\d+)$", path)
     if m:
         return j({"id": int(m.group(1))}, 201) if req.method == "PUT" else httpx.Response(204)
+    m = re.match(r"/users/\w+/collection/folders/1/releases/(\d+)(?:/instances/(\d+))?$", path)
+    if m:
+        ADDED.append((req.method, int(m.group(1)), m.group(2)))
+        return httpx.Response(204) if req.method == "DELETE" else j({"instance_id": 777}, 201)
     if path.endswith("/wants"):
         return j(page([{"id": i, "date_added": "2026-01-02", "basic_information": basic(RELEASES[i])} for i in WANTS], req, "wants"))
     m = re.match(r"/releases/(\d+)$", path)

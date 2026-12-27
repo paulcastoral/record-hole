@@ -127,3 +127,41 @@ def test_failed_swap_keeps_old_rows(uid):
 
 def test_missing_dig():
     assert c.patch("/api/digs/999999", json={"name": "x"}).status_code == 404
+
+
+def test_add_to_collection_once_and_undo(uid):
+    import fake_discogs
+    fake_discogs.ADDED.clear()
+    rid = 1003
+    r = c.post(f"/api/users/{uid}/collection/{rid}").json()
+    assert r == {"ok": True, "already": False, "instance_id": 777}
+    assert c.post(f"/api/users/{uid}/collection/{rid}").json()["already"]
+    assert fake_discogs.ADDED == [("POST", rid, None)], "a second press must not add a second copy"
+    assert any(t["release_id"] == rid for t in c.get(f"/api/users/{uid}/tracks").json()["tracks"])
+    c.delete(f"/api/users/{uid}/collection/{rid}?instance=777")
+    assert fake_discogs.ADDED[-1] == ("DELETE", rid, "777")
+    assert c.get(f"/api/users/{uid}/library").json() == []
+    assert c.post(f"/api/users/{uid}/collection/99999999").status_code == 404
+
+
+def test_add_to_collection_never_retries(uid, monkeypatch):
+    n = []
+
+    def h(req):
+        if req.method == "POST":
+            n.append(1)
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(200, json={"id": 1005, "title": "T"})
+    monkeypatch.setattr(discogs, "transport", httpx.MockTransport(h))
+    r = c.post(f"/api/users/{uid}/collection/1005")
+    assert r.status_code == 502 and "may or may not" in r.json()["detail"] and len(n) == 1
+    assert c.get(f"/api/users/{uid}/library").json() == []
+
+
+def test_heard_records_can_be_removed_from_found(uid):
+    c.post(f"/api/users/{uid}/found/1004", json={"status": "heard"})
+    c.post(f"/api/users/{uid}/found/1006", json={"status": "wanted"})
+    assert {f["id"]: f["status"] for f in c.get(f"/api/users/{uid}/found").json()} == {1004: "heard", 1006: "wanted"}
+    for rid in (1004, 1006):
+        c.delete(f"/api/users/{uid}/found/{rid}")
+    assert [f["id"] for f in c.get(f"/api/users/{uid}/found").json()] == [1006]

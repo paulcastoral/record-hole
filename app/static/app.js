@@ -717,7 +717,7 @@ function cardHTML(r, opts = {}) {
       <div class="meta">${meta}</div>
       ${stat ? `<div class="meta">${stat}</div>` : ""}
       <div class="chips">${chips}</div>
-      ${opts.status ? `<div class="meta ${r.status === "bought" ? "status-bought" : ""}">${r.status === "bought" ? "✓ bought" : "♥ on wantlist"}</div>` : ""}
+      ${opts.status ? `<div class="meta ${r.status === "bought" ? "status-bought" : ""}">${r.status === "bought" ? "✓ bought" : r.status === "heard" ? "♪ heard" : "♥ on wantlist"}</div>` : ""}
     </div>
     <div class="foot">
       ${opts.noLove ? "" : `<button data-act="love" class="${loved ? "loved" : ""}" title="Discogs wantlist">♥</button>`}
@@ -776,7 +776,7 @@ function renderLibrary() {
   $("#libCount").textContent = `${list.length} shown`;
   $("#library").innerHTML = list.map(r => `<div class="tile" data-id="${r.id}">
       <div class="cv ${r.cover || r.thumb ? "" : "ini"}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}
-        ${lib.kind === "found" ? `<span class="st ${r.status}">${r.status === "bought" ? "✓ BOUGHT" : "♥ WANTED"}</span>` : ""}</div>
+        ${lib.kind === "found" ? `<span class="st ${r.status}">${r.status === "bought" ? "✓ BOUGHT" : r.status === "heard" ? "♪ HEARD" : "♥ WANTED"}</span>` : ""}</div>
       <b>${esc(r.title)}</b><span>${esc(r.artist)}</span><small>${[r.year, r.label].filter(Boolean).map(esc).join(" · ")}</small></div>`).join("")
     || `<p class="empty">${lib.kind === "found" ? "Nothing found yet. ♡ a pressing while digging and it lands here." : "Nothing here."}</p>`;
 }

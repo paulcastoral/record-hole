@@ -673,6 +673,29 @@ def remove_want(uid: int, rid: int):
     return {"ok": True}
 
 
+@app.post("/api/users/{uid}/collection/{rid}")
+def add_to_collection(uid: int, rid: int):
+    """Add this exact pressing to your real Discogs collection. Never adds a second copy."""
+    u = user_or_404(uid)
+    if db.q1("SELECT 1 FROM items WHERE user_id=? AND release_id=? AND kind='collection'", (uid, rid)):
+        return {"ok": True, "already": True, "instance_id": None}
+    d = Discogs(u["token"])
+    if not d.release(rid):     # also caches the tracklist
+        raise HTTPException(404, "Discogs has no release with that number.")
+    instance = d.add_to_collection(u["username"], rid)
+    db.x("INSERT OR REPLACE INTO items VALUES (?,?,?,?,?)", (uid, rid, "collection", 1, time.strftime("%Y-%m-%dT%H:%M:%S")))
+    return {"ok": True, "already": False, "instance_id": instance}
+
+
+@app.delete("/api/users/{uid}/collection/{rid}")
+def undo_add_to_collection(uid: int, rid: int, instance: int):
+    """Take back a copy that was just added (it needs that copy's instance id)."""
+    u = user_or_404(uid)
+    Discogs(u["token"]).remove_from_collection(u["username"], rid, instance)
+    db.x("DELETE FROM items WHERE user_id=? AND release_id=? AND kind='collection'", (uid, rid))
+    return {"ok": True}
+
+
 @app.post("/api/users/{uid}/dismiss/{rid}")
 def dismiss(uid: int, rid: int):
     db.x("INSERT OR IGNORE INTO dismissed VALUES (?,?)", (uid, rid))
@@ -680,7 +703,7 @@ def dismiss(uid: int, rid: int):
 
 
 class FoundStatus(BaseModel):
-    status: str   # wanted | bought
+    status: str   # wanted | bought | heard (spotted by the deck trainer, not on the wantlist)
 
 
 @app.post("/api/users/{uid}/found/{rid}")
@@ -688,6 +711,13 @@ def set_found(uid: int, rid: int, body: FoundStatus):
     db.x("INSERT INTO found(user_id, release_id, status, created_at, summary) VALUES (?,?,?,?,?) "
          "ON CONFLICT(user_id, release_id) DO UPDATE SET status=excluded.status",
          (uid, rid, body.status, time.time(), json.dumps(card(rid))))
+    return {"ok": True}
+
+
+@app.delete("/api/users/{uid}/found/{rid}")
+def remove_found(uid: int, rid: int):
+    """Only for records you heard: wanted ones leave with the wantlist heart."""
+    db.x("DELETE FROM found WHERE user_id=? AND release_id=? AND status='heard'", (uid, rid))
     return {"ok": True}
 
 
