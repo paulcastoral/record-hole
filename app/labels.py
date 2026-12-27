@@ -216,7 +216,7 @@ def _wrap(size, items, room):
 
 
 def _under_code(d, items, x, w, y, h, big):
-    """Genres under the QR code, lined up with its left edge, as large as fits. One per line if there's room, else run together with
+    """Genres under the QR code, centered, as large as fits (so fewer genres print bigger). One per line if there's room, else run together with
     commas; if even that doesn't fit, the last ones go. Returns where they end."""
     ways = [lambda s: items if all(width("bold", s, g) <= w for g in items) else None]
     ways += [lambda s, n=n: _wrap(s, items[:n], w) for n in range(len(items), 0, -1)]
@@ -225,7 +225,7 @@ def _under_code(d, items, x, w, y, h, big):
             lines = way(s)
             if lines and len(lines) * s * 1.16 <= h:
                 for line in lines:
-                    draw_text(d, x, y + s * 0.8, "bold", s, line)
+                    draw_text(d, x + (w - width("bold", s, line)) / 2, y + s * 0.8, "bold", s, line)
                     y += s * 1.16
                 return y
     return y
@@ -279,7 +279,7 @@ def render(rec, w_in, h_in, qr=True, keys="camelot"):
     if qr:
         top = m + q_w + 3 * cell              # phones need some white around the code
         room = 6 * 26 if tall else H - m * 0.6 - top
-        end = _under_code(d, tags, W - m - q_w, q_w, top, room, max(16, round(24 * k)))
+        end = _under_code(d, tags, W - m - q_w, q_w, top, room, max(18, round(42 * k)))
         if tall:
             y, tw = max(y, end + 10), W - 2 * m
     elif tags:
