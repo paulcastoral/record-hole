@@ -26,6 +26,20 @@ def test_any_size_and_any_number_of_tracks(size, n):
     assert labels.for_printer(im).width <= labels.HEAD
 
 
+def test_genres_go_under_the_code():
+    assert labels.genres({"styles": ["House", "Disco"], "genres": ["Electronic"]}) == ["House", "Disco"]
+    assert labels.genres({"styles": [], "genres": ["Rock"]}) == ["Rock"]
+    for size in ((4, 2), (3.5, 1.4), (4, 6), (2.25, 1.25)):
+        for styles in (["House"], ["Drum n Bass", "Folk, World, & Country", "Leftfield", "Experimental", "Synth-pop", "Italo-Disco"]):
+            a, b = (labels.render({**REC, "styles": s}, *size) for s in ([], styles))
+            assert a.size == b.size and a.tobytes() != b.tobytes(), (size, styles)
+
+
+def test_missing_year_or_label():
+    for gone in ({"year": 0}, {"year": None}, {"label": None, "catno": "none"}, {"year": None, "label": None, "catno": None}, {"label": "L" * 200}):
+        assert labels.render({**REC, **gone}, 4, 2).size == (812, 406)
+
+
 def test_zpl_is_the_same_picture():
     im = labels.render(REC, 2.25, 1.25)               # 457 dots: not a whole number of bytes
     z = labels.zpl(im, 3).decode()

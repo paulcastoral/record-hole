@@ -192,16 +192,43 @@ def _tracks_at(d, groups, x, y, cw, gap, s, step):
             draw_text(d, right - key_w - s * 0.45 - width("bold", s, r["bpm"]), base, "bold", s, r["bpm"])
 
 
-def _brand(d, right, base, s=22):
-    text = "RECORD HOLE"
-    x = right - width("head", s, text)
-    r = s * 0.42
-    cy = base - s * 0.36
-    cx = x - r - 6
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=0)
-    d.ellipse([cx - r * .5, cy - r * .5, cx + r * .5, cy + r * .5], fill=255)
-    d.ellipse([cx - r * .2, cy - r * .2, cx + r * .2, cy + r * .2], fill=0)
-    draw_text(d, x, base, "head", s, text)
+def genres(rec):
+    """Discogs styles (House, Disco), which say more to a DJ than its genres (Electronic); those only if there are no styles."""
+    return list(dict.fromkeys(rec.get("styles") or rec.get("genres") or []))
+
+
+def _wrap(size, items, room):
+    """Fill lines with "House, Deep House, Disco", keeping each genre together. None if a word is too wide."""
+    lines = [""]
+    parts = []
+    for i, g in enumerate(items):
+        g += "," if i < len(items) - 1 else ""
+        parts += [g] if width("bold", size, g) <= room else g.split()      # only split a genre that can't fit on a line
+    for w in parts:
+        if width("bold", size, w) > room:
+            return None
+        both = f"{lines[-1]} {w}".strip()
+        if width("bold", size, both) <= room:
+            lines[-1] = both
+        else:
+            lines.append(w)
+    return lines
+
+
+def _under_code(d, items, x, w, y, h, big):
+    """Genres under the QR code, lined up with its left edge, as large as fits. One per line if there's room, else run together with
+    commas; if even that doesn't fit, the last ones go. Returns where they end."""
+    ways = [lambda s: items if all(width("bold", s, g) <= w for g in items) else None]
+    ways += [lambda s, n=n: _wrap(s, items[:n], w) for n in range(len(items), 0, -1)]
+    for way in ways:
+        for s in range(big, 14, -1):
+            lines = way(s)
+            if lines and len(lines) * s * 1.16 <= h:
+                for line in lines:
+                    draw_text(d, x, y + s * 0.8, "bold", s, line)
+                    y += s * 1.16
+                return y
+    return y
 
 
 def render(rec, w_in, h_in, qr=True, keys="camelot"):
@@ -230,26 +257,36 @@ def render(rec, w_in, h_in, qr=True, keys="camelot"):
     clean = re.sub(r"\s+\(\d+\)(?=$|,)", "", rec.get("artist") or "")
     s1, t1 = fit("head", clean, lw, round(50 * k), max(18, round(27 * k)))
     s2, t2 = fit("text", rec.get("title") or "", lw, round(37 * k), max(16, round(22 * k)))
-    meta = " · ".join(str(v) for v in (rec.get("label"), rec.get("catno"), rec.get("year")) if v and str(v).lower() != "none")
-    s3, t3 = fit("text", meta, lw, round(27 * k), max(15, round(18 * k)))
+    meta = " · ".join(str(v) for v in (rec.get("label"), rec.get("catno")) if v and str(v).lower() != "none")
+    year = str(rec.get("year") or "")                    # first and bold, so it's quick to spot
+    lead = lambda s: width("bold", s, year) + (width("text", s, " · ") if meta else 0) if year else 0
+    big, small = round(27 * k), max(15, round(18 * k))
+    s3 = next((s for s in range(big, small, -1) if lead(s) + width("text", s, meta) <= lw), small)
     y = m + s1 * 0.74
     draw_text(d, m, y, "head", s1, t1)
     y += s2 * 1.12
     draw_text(d, m, y, "text", s2, t2)
     y += s3 * 1.4
-    draw_text(d, m, y, "text", s3, t3)
+    draw_text(d, m, y, "bold", s3, year)
+    if meta:
+        at = m + lead(s3)
+        if year:
+            draw_text(d, m + width("bold", s3, year), y, "text", s3, " · ")
+        draw_text(d, at, y, "text", s3, clip("text", s3, meta, lw - lead(s3)))
     y += round(13 * k)
     tw, bottom = lw, H - m
-    brand = max(16, min(26, round(22 * k)))
-    if tall or not qr:
-        if qr:
-            y = max(y, m + q_w + 14)
-        tw = W - 2 * m
-        bottom -= brand + 8
-    if tall or not qr or H - 2 * m - q_w > brand + 4:
-        if qr and not tall and width("head", brand, "RECORD HOLE") + brand > q_w:
-            brand = max(12, int(brand * q_w / (width("head", brand, "RECORD HOLE") + brand)))
-        _brand(d, W - m, H - m, brand)
+    tags = genres(rec)
+    if qr:
+        top = m + q_w + 3 * cell              # phones need some white around the code
+        room = 6 * 26 if tall else H - m * 0.6 - top
+        end = _under_code(d, tags, W - m - q_w, q_w, top, room, max(16, round(24 * k)))
+        if tall:
+            y, tw = max(y, end + 10), W - 2 * m
+    elif tags:
+        s4 = max(15, round(23 * k))
+        y += s4 * 0.8
+        draw_text(d, m, y, "bold", s4, clip("bold", s4, ", ".join(tags), lw))
+        y += round(11 * k)
     d.line([(m, y), (m + tw, y)], fill=0, width=3)
     y += 8
     _tracks(d, rows_for(rec, keys), m, y, tw, bottom - y)
