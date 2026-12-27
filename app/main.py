@@ -12,10 +12,10 @@ import uuid
 from urllib.parse import quote
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import db, engine, sync
 from .discogs import Discogs, DiscogsError
@@ -888,7 +888,8 @@ class AnalyzeReq(BaseModel):
     overwrite: bool = False      # replace values a person confirmed
 
 
-def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: None):
+def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: None, keep=False):
+    """keep: only fill in what's missing, leaving even unconfirmed values alone."""
     from . import analyze
     c, t = track_info(rid, pos)
     if not t:
@@ -897,10 +898,11 @@ def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: Non
     res = analyze.analyze_track(artist, t["title"], t.get("video"), allow_youtube, progress)
     cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
     vals = {"src_title": res["source_title"], "src_url": res["source_url"]}
-    if overwrite or not (cur and cur["bpm_ok"]):
+    has = lambda col, ok: cur and (cur[ok] or (keep and cur[col]))
+    if overwrite or not has("bpm", "bpm_ok"):
         vals.update(bpm=f'{res["bpm"]:g}', bpm_src=res["source"], bpm_ok=0,
                     alt_bpm=f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None)
-    if res.get("key") and (overwrite or not (cur and cur["key_ok"])):
+    if res.get("key") and (overwrite or not has("mkey", "key_ok")):
         vals.update(mkey=res["key"], key_src=res["source"], key_ok=0, key_name=res["key_name"])
     meta = set_meta(rid, pos, None, **vals)
     return {"analysis": res, "meta": meta}
@@ -931,6 +933,98 @@ def analyze_set(sid: int, body: AnalyzeReq):
         skipped = sum(1 for i in s["items"] if not i["track_position"])
         progress(1.0, f"Analyzed {done} of {len(todo)} tracks")
         return {"analyzed": done, "failed": failed, "skipped_no_track": skipped}
+
+    return run_job(work)
+
+
+# ---------------------------------------------------------------- printed labels
+LABEL_DEFAULTS = {"w": 4.0, "h": 2.0, "qr": True, "sideways": False, "printer": ""}
+
+
+class LabelCfg(BaseModel):
+    w: float = Field(4.0, ge=1, le=8)
+    h: float = Field(2.0, ge=1, le=8)
+    qr: bool = True
+    sideways: bool = False
+    printer: str = ""
+
+
+class LabelPrint(LabelCfg):
+    keys: str = "camelot"
+    copies: int = Field(1, ge=1, le=20)
+
+
+@app.get("/api/users/{uid}/label-cfg")
+def label_cfg(uid: int):
+    user_or_404(uid)
+    row = db.q1("SELECT value FROM user_prefs WHERE user_id=? AND key='label'", (uid,))
+    return {**LABEL_DEFAULTS, **(json.loads(row["value"]) if row else {})}
+
+
+@app.put("/api/users/{uid}/label-cfg")
+def save_label_cfg(uid: int, body: LabelCfg):
+    user_or_404(uid)
+    db.x("INSERT OR REPLACE INTO user_prefs(user_id, key, value) VALUES (?, 'label', ?)", (uid, body.model_dump_json()))
+    return body
+
+
+def draw_label(uid, rid, w, h, qr, keys):
+    from . import labels
+    try:
+        return labels.render(release(uid, rid), w, h, qr, keys)
+    except labels.LabelError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@app.get("/api/users/{uid}/release/{rid}/label.{kind}")
+def label_file(uid: int, rid: int, kind: str, w: float = Query(4, ge=1, le=8), h: float = Query(2, ge=1, le=8), qr: bool = True,
+               sideways: bool = False, keys: str = "camelot"):
+    """png: how it reads. pdf: one page at the label's exact size, for printing from a computer. zpl: for the Zebra itself."""
+    from . import labels
+    if kind not in ("png", "pdf", "zpl"):
+        raise HTTPException(404)
+    im = draw_label(uid, rid, w, h, qr, keys)
+    if kind == "png":
+        return Response(labels.png(im), media_type="image/png", headers={"Cache-Control": "no-store"})
+    try:
+        im = labels.for_printer(im, sideways)
+    except labels.LabelError as e:
+        raise HTTPException(400, str(e)) from e
+    if kind == "pdf":
+        return Response(labels.pdf(im), media_type="application/pdf",
+                        headers={"Cache-Control": "no-store", "Content-Disposition": f'inline; filename="label-{rid}.pdf"'})
+    return Response(labels.zpl(im), media_type="application/octet-stream",
+                    headers={"Content-Disposition": f'attachment; filename="label-{rid}.zpl"'})
+
+
+@app.post("/api/users/{uid}/release/{rid}/label/print")
+def print_label(uid: int, rid: int, body: LabelPrint):
+    from . import labels
+    im = draw_label(uid, rid, body.w, body.h, body.qr, body.keys)
+    try:
+        labels.send(body.printer, labels.zpl(labels.for_printer(im, body.sideways), body.copies))
+    except labels.LabelError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"ok": True}
+
+
+@app.post("/api/users/{uid}/release/{rid}/analyze")
+def analyze_release(uid: int, rid: int, body: AnalyzeReq):
+    """Find BPM and key for every track on a record that's missing either. Never replaces a value that's there."""
+    rec = release(uid, rid)
+
+    def work(progress):
+        todo = [t for t in rec.get("tracklist") or [] if t.get("position") and t.get("title") and not (t.get("bpm") and t.get("key"))]
+        found, failed = 0, []
+        for n, t in enumerate(todo):
+            progress(n / len(todo), f"{n + 1} of {len(todo)} · {t['title']}")
+            try:
+                _analyze_one(uid, rid, t["position"], body.allow_youtube, False, keep=True)
+                found += 1
+            except Exception as e:  # one track that can't be found shouldn't stop the record
+                failed.append({"position": t["position"], "title": t["title"], "error": str(e)[:160]})
+        progress(1.0, f"Found {found} of {len(todo)}")
+        return {"found": found, "failed": failed}
 
     return run_job(work)
 

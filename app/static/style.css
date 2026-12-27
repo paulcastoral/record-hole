@@ -1126,3 +1126,17 @@ nav button { white-space: nowrap; }
   header .who { margin-left: auto; }
   header #gSearch { order: 5; flex: 1 1 100%; }
 }
+
+/* printed label */
+.modal .box.lab { width: min(600px, 96vw); max-height: 92vh; overflow-y: auto; gap: 12px; }
+.labstage { background: #8a8a86; border-radius: 8px; padding: 16px; display: grid; place-items: center; min-height: 120px; }
+.labstage img { max-width: 100%; max-height: 38vh; border-radius: 3px; box-shadow: 0 2px 8px #0006; }
+.labmiss { align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.lab #labMsg { margin: 0; } .lab #labMsg:empty { display: none; }
+.labopts, .labcustom { display: flex; gap: 12px; flex-wrap: wrap; align-items: flex-end; }
+.labcustom.hidden { display: none; }
+.labopts select { min-width: 190px; } .labopts input { width: 84px; }
+.labchecks { display: flex; gap: 6px 20px; flex-wrap: wrap; }
+.labgo { justify-content: flex-end; gap: 10px; }
+.labgo button:disabled { opacity: .45; }
+#labelModal { z-index: 30; }

@@ -291,6 +291,31 @@
   </div>
 </div>
 
+<!-- printed label -->
+<div id="labelModal" class="modal hidden">
+  <div class="box sheet lab">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div><h3>Print a label</h3><div id="labFor" class="muted"></div></div>
+      <button id="labClose" class="ghost sm" aria-label="Close">✕</button>
+    </div>
+    <div class="labstage"><img id="labImg" alt="Label preview"></div>
+    <p id="labMsg" class="hint" role="status"></p>
+    <div class="row labmiss"><span id="labMissing"></span><button id="labFind" class="ghost sm">⚡ Find what's missing</button></div>
+    <div id="labBar" class="progress hidden"><div></div><span></span></div>
+    <div class="labopts">
+      <label>Label size<select id="labSize"></select></label>
+      <span id="labCustom" class="labcustom hidden"><label>Wide (in)<input id="labW" type="number" min="1" max="8" step="0.05" inputmode="decimal"></label>
+        <label>High (in)<input id="labH" type="number" min="1" max="8" step="0.05" inputmode="decimal"></label></span>
+      <label>Copies<input id="labCopies" type="number" min="1" max="20" value="1" inputmode="numeric"></label>
+    </div>
+    <div class="labchecks"><label class="check"><input type="checkbox" id="labQr"> QR code to the Discogs page</label>
+      <label class="check"><input type="checkbox" id="labSide"> Turn sideways on the roll</label></div>
+    <label>Printer address<input id="labPrinter" autocomplete="off" spellcheck="false" placeholder="192.168.8.50, or /dev/usb/lp0"></label>
+    <p class="hint" style="margin:0">Only for a printer on your network, or plugged into the Record Hole server. Is it plugged into this computer? Use the PDF.</p>
+    <div class="row labgo"><button id="labPdf" class="ghost">Open PDF to print</button><button id="labPrint">Print</button></div>
+  </div>
+</div>
+
 <!-- BPM & KEY -->
 <div id="metaModal" class="modal hidden">
   <div class="box sheet meta"><h5 style="margin:0">BPM &amp; KEY</h5><div id="mdBody"></div></div>

@@ -7,6 +7,10 @@ services:
       - "8077:8077"
     volumes:
       - ./data:/data
+      # Label printer plugged into this machine by USB: remove the # from the next three lines, then use /dev/usb/lp0 as its address.
+      # - /dev/usb:/dev/usb
+    # device_cgroup_rules:
+    #   - "c 180:* rmw"
 
   # Outside access without VPN (Cloudflare Tunnel). Off unless you start it with:
   #   docker compose --profile tunnel up -d

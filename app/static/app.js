@@ -634,6 +634,7 @@ function rcardHTML(r, o = {}) {
       ${o.owned ? `<span class="ownpill" title="In your collection">✓ In your collection</span>` : `<button class="icon ${loved ? "loved" : ""}" data-act="love" title="Discogs wantlist: ${o.kind === "want" ? "remove or re-add" : "pick a pressing"}">${loved ? "♥" : "♡"}</button>`}
       <button class="icon dcrate ${state.digital[r.id + ":"] ? "on" : ""}" data-act="drec" title="Save to your Digital Crates (local, not Discogs)">${USB}</button>
       <button class="icon" data-act="set" title="Add to a set">＋</button>
+      ${o.sheet ? `<button class="icon" data-act="label" title="Print a label with BPM and key" aria-label="Print a label">${LABELI}</button>` : ""}
       ${o.kind === "found" ? `<button class="icon" data-act="bought" title="${r.status === "bought" ? "Mark as not bought" : "I bought it"}">${r.status === "bought" ? "↺" : "✓"}</button>` : ""}
       ${o.sheet ? "" : `<button class="icon" data-act="dismiss" title="Not for me — never show again">✕</button>`}
     </div>
@@ -838,6 +839,7 @@ $("#recModal").onclick = async e => {
       case "drec": await toggleDigital(r); return renderRecord();
       case "play": return play(r);
       case "set": return openSetModal(r);
+      case "label": return openLabel(r);
       case "love":
         if (kind === "want") {   // already a specific pressing: toggle it directly
           if (state.wants.has(r.id)) { await api(`/api/users/${state.uid}/want/${r.id}`, { method: "DELETE" }); state.wants.delete(r.id); }
@@ -2260,7 +2262,73 @@ async function metaChanged() {
   if (!$("#trkModal").classList.contains("hidden")) loadTracks();
 }
 
+// ---------------------------------------------------------------- printed label
+const LAB_SIZES = [[4, 6], [4, 3], [4, 2], [4, 1], [3.5, 1.4], [3, 2], [3, 1], [2.25, 1.25]];
+const lab = { r: null, cfg: null, run: 0 };
+async function openLabel(r) {
+  lab.r = r;
+  $("#labelModal").classList.remove("hidden");
+  $("#labFor").textContent = `${r.artist} — ${r.title}`;
+  $("#labMsg").textContent = ""; $("#labCopies").value = 1; $("#labBar").classList.add("hidden");
+  const c = lab.cfg = await api(`/api/users/${state.uid}/label-cfg`);
+  const known = LAB_SIZES.findIndex(([w, h]) => w === c.w && h === c.h);
+  $("#labSize").innerHTML = LAB_SIZES.map(([w, h], i) => `<option value="${i}">${w} × ${h} in${w === 3.5 ? " (Dymo 99012)" : ""}</option>`).join("") + `<option value="custom">Another size…</option>`;
+  $("#labSize").value = known < 0 ? "custom" : known; $("#labCustom").classList.toggle("hidden", known >= 0);
+  $("#labW").value = c.w; $("#labH").value = c.h; $("#labQr").checked = c.qr; $("#labSide").checked = c.sideways; $("#labPrinter").value = c.printer;
+  labDraw();
+}
+const labQuery = () => new URLSearchParams({ w: lab.cfg.w, h: lab.cfg.h, qr: lab.cfg.qr, sideways: lab.cfg.sideways, keys: store.get("keyNote", "camelot") });
+async function labDraw() {
+  const run = ++lab.run, r = lab.r;
+  const ts = (r.tracklist || []).filter(t => t.position && t.title), miss = ts.filter(t => !t.bpm || !t.key).length;
+  const un = ts.filter(t => (t.bpm && t.bpm_ok === false) || (t.key && t.key_ok === false)).length;
+  $("#labMissing").textContent = [miss ? `${miss} of ${ts.length} tracks need a BPM or key.` : "Every track has a BPM and key.", un ? `${un} not confirmed yet.` : ""].filter(Boolean).join(" ");
+  $("#labFind").classList.toggle("hidden", !miss);
+  $("#labPrint").disabled = !lab.cfg.printer;
+  try {
+    const res = await fetch(`/api/users/${state.uid}/release/${r.id}/label.png?${labQuery()}`);
+    if (!res.ok) { const d = (await res.json().catch(() => ({}))).detail; throw new Error(typeof d === "string" ? d : "That size won't work. Use 1 to 8 inches."); }
+    const url = URL.createObjectURL(await res.blob());
+    if (run !== lab.run) return URL.revokeObjectURL(url);
+    URL.revokeObjectURL($("#labImg").src); $("#labImg").src = url; $("#labImg").classList.remove("hidden"); $("#labPdf").disabled = false;
+  } catch (e) { if (run === lab.run) { $("#labImg").classList.add("hidden"); $("#labMsg").textContent = "⚠ " + e.message; $("#labPdf").disabled = $("#labPrint").disabled = true; } }
+}
+$("#labelModal").onchange = async e => {
+  if (!lab.cfg || e.target.id === "labCopies") return;
+  const v = $("#labSize").value;
+  $("#labCustom").classList.toggle("hidden", v !== "custom");
+  const [w, h] = v === "custom" ? [Number($("#labW").value), Number($("#labH").value)] : LAB_SIZES[v];
+  $("#labW").value = w; $("#labH").value = h;
+  Object.assign(lab.cfg, { w, h, qr: $("#labQr").checked, sideways: $("#labSide").checked, printer: $("#labPrinter").value.trim() });
+  $("#labMsg").textContent = "";
+  labDraw();
+  await api(`/api/users/${state.uid}/label-cfg`, { method: "PUT", body: lab.cfg }).catch(() => {});
+};
+$("#labPrinter").oninput = e => { $("#labPrint").disabled = !e.target.value.trim(); };
+$("#labelModal").onclick = e => { if (e.target.id === "labelModal" || e.target.id === "labClose") $("#labelModal").classList.add("hidden"); };
+$("#labPdf").onclick = () => window.open(`/api/users/${state.uid}/release/${lab.r.id}/label.pdf?${labQuery()}`, "_blank");
+$("#labPrint").onclick = async () => {
+  const b = $("#labPrint"); b.disabled = true; $("#labMsg").textContent = "Sending to the printer…";
+  try {
+    await api(`/api/users/${state.uid}/release/${lab.r.id}/label/print`, { method: "POST", body: { ...lab.cfg, printer: $("#labPrinter").value.trim(),
+      copies: Math.min(20, Math.max(1, Number($("#labCopies").value) || 1)), keys: store.get("keyNote", "camelot") } });
+    $("#labMsg").textContent = "✓ Sent to the printer.";
+  } catch (e) { $("#labMsg").textContent = "⚠ " + e.message; }
+  b.disabled = false;
+};
+$("#labFind").onclick = async () => {
+  const b = $("#labFind"), r = lab.r; b.disabled = true; $("#labMsg").textContent = "";
+  try {
+    const out = await pollJob(await api(`/api/users/${state.uid}/release/${r.id}/analyze`, { method: "POST", body: { allow_youtube: store.get("allowYT", true) } }), $("#labBar"));
+    r.tracklist = (await api(`/api/users/${state.uid}/release/${r.id}`)).tracklist;
+    if (lab.r === r) $("#labMsg").textContent = `Found ${out.found}.` + (out.failed.length ? ` Couldn't find ${out.failed.map(f => f.position).join(", ")}: add those by hand, or play them on the trainer.` : " Check them by ear before you print.");
+    mdlg.rid = r.id; metaChanged(); if (lab.r === r) labDraw();
+  } catch (e) { if (lab.r === r) $("#labMsg").textContent = "⚠ " + e.message; }
+  b.disabled = false;
+};
+
 // ---------------------------------------------------------------- settings
+const LABELI = `<svg viewBox="0 0 24 24" width="1.05em" height="1.05em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-.15em"><path d="M7 8V3.5h10V8M7 17H3.5V8h17v9H17"/><path d="M7 13.5h10v7H7z"/></svg>`;
 const KEYI = `<svg class="keyi" viewBox="0 0 24 12" width="1.5em" height=".75em" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="5" cy="6" r="3.6"/><path d="M8.6 6H22M18 6v3.6M21.4 6v2.6"/></svg>`;
 const QNEXT = `<svg viewBox="0 0 24 24" width="1.05em" height="1.05em" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12M3 11h8M3 16h6"/><path d="M15 12v8M11.5 16.5 15 20l3.5-3.5"/></svg>`;
 const ICO = {
