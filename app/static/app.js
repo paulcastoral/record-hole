@@ -2705,3 +2705,18 @@ $("#homeBody").onclick = async e => {
 history.replaceState({ view: "home", idx: 0 }, "", location.pathname); navMax.set(0); updateBackBtn();
 setDisc(Number(store.get("adv", 45)));
 loadUsers();
+
+// ---------------------------------------------------------------- full screen (not offered where the browser can't, like iPhones)
+const fullEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+const fullToggle = async () => {
+  const d = document, h = d.documentElement;
+  try { await (fullEl() ? (d.exitFullscreen || d.webkitExitFullscreen).call(d) : (h.requestFullscreen || h.webkitRequestFullscreen).call(h)); } catch {}
+};
+if (document.fullscreenEnabled || document.webkitFullscreenEnabled) {
+  $("#fullBtn").classList.remove("hidden"); $("#fullBtn").onclick = fullToggle;
+  for (const n of ["fullscreenchange", "webkitfullscreenchange"]) document.addEventListener(n, () => { const on = !!fullEl(); $("#fullBtn").classList.toggle("on", on); $("#fullBtn").title = on ? "Leave full screen (F or Esc)" : "Full screen (F)"; $("#fullBtn").setAttribute("aria-label", on ? "Leave full screen" : "Full screen"); });
+  document.addEventListener("keydown", e => {
+    if (e.key.toLowerCase() !== "f" || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.target.closest?.("input, select, textarea, [contenteditable]")) return;
+    e.preventDefault(); fullToggle();
+  });
+}
