@@ -208,6 +208,18 @@
     <div id="dkStatus" class="dkpanel dkwarn hidden" role="status"></div>
     <div id="dk-play" class="dkscreen">
       <div class="dkpair" id="dkCards"></div>
+      <div id="dkAdd" class="dkpanel hidden">
+        <div class="dkaddtop"><h2 id="dkAddTitle">Add a record</h2><button class="ghost sm" id="dkAddClose">Close</button></div>
+        <form id="dkAddForm"><input id="dkAddQ" type="search" autocomplete="off" placeholder="Artist and title, or the catalog number on the label" aria-label="Search Discogs"><button>Search Discogs</button></form>
+        <div id="dkDisc"></div>
+      </div>
+      <div class="dkpanel">
+        <h2>Find a track</h2>
+        <input id="dkFind" type="search" autocomplete="off" placeholder="Artist, title, record or catalog number" aria-label="Find a track">
+        <div id="dkHits"></div>
+        <div class="dkopts"><label class="check"><input type="checkbox" id="dkShazam"> Ask Shazam about records I don't know yet</label>
+          <label class="check"><input type="checkbox" id="dkAuto"> Save by itself once the BPM is steady (never changes a confirmed BPM)</label></div>
+      </div>
       <div class="dkpanel">
         <div class="dkgoes"><h2>Goes with</h2><div class="seg" id="dkWith"><button data-i="0">Deck 1</button><button data-i="1">Deck 2</button></div>
           <label>Pitch range<select id="dkRange"><option value="2">±2%</option><option value="4">±4%</option><option value="8">±8%</option><option value="16">±16%</option></select></label>
@@ -216,13 +228,6 @@
           <button id="dkSurprise">🎲 Surprise me</button></div>
         <p id="dkGoesSum" class="hint" role="status"></p>
         <div id="dkPick"></div><div id="dkGoes"></div>
-      </div>
-      <div class="dkpanel">
-        <h2>Find a track</h2>
-        <input id="dkFind" type="search" autocomplete="off" placeholder="Artist, title, record or catalog number" aria-label="Find a track">
-        <div id="dkHits"></div><div id="dkDisc"></div>
-        <div class="dkopts"><label class="check"><input type="checkbox" id="dkShazam"> Ask Shazam about records I don't know yet</label>
-          <label class="check"><input type="checkbox" id="dkAuto"> Save by itself once the BPM is steady (never changes a confirmed BPM)</label></div>
       </div>
     </div>
     <div id="dk-see" class="dkscreen dkpanel hidden">

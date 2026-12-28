@@ -1209,3 +1209,5 @@ nav button { white-space: nowrap; }
   header nav button { padding: 8px 7px !important; font-size: 13.5px !important; white-space: nowrap; }
   .dkkey { width: 84px; } .dkrow .dkbtns { gap: 6px; }
 }
+
+.dkaddtop, #dkAddForm { display: flex; gap: 10px; align-items: center; } .dkaddtop h2 { flex: 1; } #dkAddForm { margin: 10px 0; } #dkAddForm input { flex: 1; min-width: 0; font-size: 16px; }

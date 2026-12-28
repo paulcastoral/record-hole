@@ -1,7 +1,7 @@
 // The Decks tab: two real turntables, heard by the helper on the computer with the mixer. What's on each deck is kept on
 // the server, so every page with this tab open shows the same thing. Loaded after app.js and uses its helpers.
 const dk = { es: null, uid: null, tab: "play", s: null, last: null, take: [], goes: 0, match: null, asked: "", askAt: 0, timer: 0, run: 0, lib: null, libAt: 0,
-  shown: 60, angle: 0, turn: 0, recent: [], lockAt: null, counted: false, rounds: 0, verdict: null, err: ["", ""], disc: 0 };
+  shown: 60, angle: 0, turn: 0, recent: [], lockAt: null, counted: false, rounds: 0, verdict: null, err: ["", ""], disc: 0, addTo: 0 };
 const dkClock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 const dkWrap = (x, n) => ((x + n / 2) % n + n) % n - n / 2;
 const dkBase = () => `/api/users/${state.uid}/decks`;
@@ -12,7 +12,7 @@ function openDecks() {
   closeDecks();
   if (!state.uid) return;
   Object.assign(dk, { uid: state.uid, s: null, last: null, match: null, asked: "", lib: null, goes: 0, err: ["", ""], disc: dk.disc + 1 });
-  $("#dkFind").value = ""; $("#dkHits").innerHTML = $("#dkDisc").innerHTML = $("#dkGoes").innerHTML = $("#dkPick").innerHTML = ""; $("#dkCards").innerHTML = "";
+  $("#dkFind").value = ""; $("#dkAdd").classList.add("hidden"); $("#dkHits").innerHTML = $("#dkDisc").innerHTML = $("#dkGoes").innerHTML = $("#dkPick").innerHTML = ""; $("#dkCards").innerHTML = "";
   dkTab(dk.tab);
   const es = dk.es = new EventSource(`${dkBase()}/events`);
   es.addEventListener("state", e => { if (dk.es === es) dkState(JSON.parse(e.data)); });
@@ -72,6 +72,7 @@ function dkCard(i, d) {
       ${d.saved ? `<button class="ghost" data-a="undo">Undo</button>` : ""}
       ${t?.next || d.last?.next ? `<button class="ghost" data-a="load" data-r="${(t || d.last).release_id}" data-p="${esc((t || d.last).next)}">Next: ${esc((t || d.last).next)}</button>` : ""}
       ${!t && d.last ? `<button class="ghost" data-a="load" data-r="${d.last.release_id}" data-p="${esc(d.last.position)}">Same track again</button>` : ""}
+      ${!t ? `<button class="ghost" data-a="add">＋ Add a record I own</button>` : ""}
       ${t ? `<button class="ghost" data-a="clear">Not this one</button>` : ""}</div>
     ${dk.err[i] ? `<div class="dkerr" role="alert">${esc(dk.err[i])}</div>` : ""}
     <div class="dknote" aria-live="polite">${esc(d.note || (t && d.steady && !d.reset ? "To save this BPM, turn reset on and tick the box." : d.hint))}${d.note && d.hint ? `<br>${esc(d.hint)}` : ""}</div>`;
@@ -81,7 +82,8 @@ $("#dkCards").onclick = async e => {
   const b = e.target.closest("[data-a]"); if (!b) return;
   const deck = Number(b.closest("[data-i]").dataset.i), a = b.dataset.a, t = dk.s.decks[deck].track;
   if (a === "open") return openRecord({ id: t.release_id, artist: t.record_artist, title: t.record, thumb: t.thumb, label: t.label }, "collection");
-  if (a === "discogs") return dkDiscogs(b.dataset.q);
+  if (a === "discogs") return dkDiscogs(b.dataset.q, deck);
+  if (a === "add") return dkAddOpen(deck, dk.s.decks[deck].unknown || "");
   dk.err[deck] = "";
   if (b.tagName === "BUTTON") b.disabled = true;
   try {
@@ -181,7 +183,7 @@ $("#dkFind").oninput = async () => {
     + (found.length > 40 ? `<p class="hint">Showing 40 of ${found.length}. Add a word to narrow it.</p>` : found.length ? "" : `<p class="hint">Nothing in your collection matches that.</p>`)
     + `<button class="ghost" id="dkAsk">Search Discogs for "${esc(typed)}"</button>`;
 };
-$("#dkHits").addEventListener("click", e => { if (e.target.id === "dkAsk") dkDiscogs($("#dkFind").value.trim()); });
+$("#dkHits").addEventListener("click", e => { if (e.target.id === "dkAsk") dkDiscogs($("#dkFind").value.trim(), dkNameless()); });
 
 // ---- a record you don't have here yet: Found, or your real Discogs collection
 const dkAbout = (...p) => p.filter(Boolean).join(" · ");
@@ -196,13 +198,36 @@ function dkUndoable(x, text, undo) {
   x.querySelector(".dkdone")?.remove(); x.insertAdjacentHTML("beforeend", `<div class="dkdone">${esc(text)} <button class="ghost sm">Undo</button></div>`);
   x.querySelector(".dkdone button").onclick = async e => { e.target.disabled = true; try { await undo(); x.querySelector(".dkdone").remove(); } catch (err) { e.target.disabled = false; dkFail(x, err.message); } };
 }
-async function dkDiscogs(q) {
+// The deck that's playing something with no name yet, so a record you add goes on the right one.
+const dkNameless = () => { const i = dk.s?.decks.findIndex(d => d.live && !d.track) ?? -1; return i < 0 ? dk.goes : i; };
+function dkAddOpen(deck, q) {
+  dk.addTo = deck; dk.disc++;
+  dkTab("play"); $("#dkAdd").classList.remove("hidden"); $("#dkAddTitle").textContent = `Add the record on deck ${deck + 1}`; $("#dkAddQ").value = q; $("#dkDisc").innerHTML = "";
+  $("#dkAdd").scrollIntoView({ block: "nearest" }); if (q) dkDiscogs(q, deck); else $("#dkAddQ").focus();
+}
+$("#dkAddClose").onclick = () => { dk.disc++; $("#dkAdd").classList.add("hidden"); };
+$("#dkAddForm").onsubmit = e => { e.preventDefault(); const q = $("#dkAddQ").value.trim(); if (q) dkDiscogs(q, dk.addTo); };
+async function dkWhich(rid, title, undo) {      // it's yours now: which track is playing?
+  const run = ++dk.disc, box = $("#dkDisc"), uid = state.uid, deck = dk.addTo;
+  box.innerHTML = `<h3>${esc(title)} is in your collection. Which track is playing on deck ${deck + 1}?</h3><p class="hint">Loading its tracks.</p>`;
+  if (undo) { const x = document.createElement("div"); box.append(x); dkUndoable(x, "Added to your Discogs collection.", async () => { await undo(); dkAddOpen(deck, $("#dkAddQ").value); }); }
+  try {
+    const ts = ((await api(`/api/users/${uid}/release/${rid}`)).tracklist || []).filter(t => t.position && t.title); if (run !== dk.disc) return;
+    box.querySelector(".hint").textContent = ts.length ? "Once you pick it, I'll remember how it sounds." : "Discogs has no track list for this pressing.";
+    for (const t of ts) box.append(dkItem(`${t.position}  ${t.title}`, [t.artist, t.duration, t.bpm && `${t.bpm} BPM`].filter(Boolean).join(" · "), [`On deck ${deck + 1}`, async (b, x) => {
+      b.disabled = true;
+      try { await dkDo("load", { deck, release_id: rid, position: t.position }); $("#dkAdd").classList.add("hidden"); $("#dkCards").scrollIntoView({ block: "nearest" }); } catch (e) { b.disabled = false; dkFail(x, e.message); }
+    }]));
+  } catch (e) { if (run === dk.disc) dkFail(box, e.message); }
+}
+async function dkDiscogs(q, deck = dk.addTo) {
   const run = ++dk.disc, box = $("#dkDisc"), base = `/api/users/${state.uid}`;
-  dkTab("play"); box.innerHTML = `<h3>On Discogs: ${esc(q)}</h3><p class="hint">Searching.</p>`; box.scrollIntoView({ block: "center" });
+  dk.addTo = deck; dkTab("play"); $("#dkAdd").classList.remove("hidden"); $("#dkAddTitle").textContent = `Add the record on deck ${deck + 1}`; $("#dkAddQ").value = q;
+  box.innerHTML = `<p class="hint">Searching.</p>`; $("#dkAdd").scrollIntoView({ block: "nearest" });
   try {
     const [got, have] = await Promise.all([api(`${base}/search?q=${encodeURIComponent(q)}`), api(`${base}/found`)]);
     if (run !== dk.disc) return;
-    const mine = new Set(have.map(x => x.id)); box.lastChild.textContent = got.results.length ? "" : "Nothing on Discogs matches that.";
+    const mine = new Set(have.map(x => x.id)); box.lastChild.textContent = got.results.length ? "" : "Nothing on Discogs matches that. Try the catalog number printed on the label.";
     for (const r of got.results.slice(0, 8)) box.append(dkItem(dkAbout(r.artist, r.title), dkAbout(r.year, r.label, r.catno, r.format, r.country),
       [mine.has(r.id) ? "In Found" : "Add to Found", async (b, x) => {
         b.disabled = true;
@@ -212,12 +237,12 @@ async function dkDiscogs(q) {
           b.textContent = "In Found";
         } catch (e) { b.disabled = false; dkFail(x, "Didn't add it. " + e.message); }
       }, mine.has(r.id)],
-      [r.mine === "collection" ? "In your collection" : "I own this", () => dkPressings(r), r.mine === "collection"]));
+      r.mine === "collection" ? ["Yours: pick the track", () => dkWhich(r.id, r.title)] : ["I own this", () => dkPressings(r)]));
   } catch (e) { if (run === dk.disc) box.innerHTML = `<p class="dkerr">${esc(e.message)}</p>`; }
 }
 async function dkPressings(r) {
   const run = ++dk.disc, box = $("#dkDisc"), base = `/api/users/${state.uid}`, plain = s => dkFold(String(s || "")).replace(/[^a-z0-9]/g, "");
-  box.innerHTML = `<h3>Which pressing of ${esc(r.title)} do you own?</h3><p class="hint">Loading pressings.</p>`; box.scrollIntoView({ block: "center" });
+  box.innerHTML = `<h3>Which pressing of ${esc(r.title)} do you own?</h3><p class="hint">Loading pressings.</p>`; $("#dkAdd").scrollIntoView({ block: "nearest" });
   try {
     const got = (await api(`${base}/release/${r.id}/pressings`)).pressings; if (run !== dk.disc) return;
     const vinyl = got.filter(v => (v.major || []).some(m => /vinyl|acetate|lathe|flexi/i.test(m)) || /vinyl/i.test(v.format || "")), list = vinyl.length ? vinyl : got;
@@ -228,18 +253,17 @@ async function dkPressings(r) {
     const draw = () => {
       const words = cat.value.split(/\s+/).map(plain).filter(Boolean), whole = plain(cat.value);
       const hits = list.filter(v => { const t = [v.catno, v.label, v.country, v.year, v.format].map(plain); return !whole || t.join("").includes(whole) || words.every(w => t.some(y => y.includes(w))); });
-      out.replaceChildren(...hits.slice(0, 15).map(v => dkItem(dkAbout(v.catno, v.label) || r.title, dkAbout(v.year, v.country, v.format), [v.owned ? "In your collection" : "Add this one", async (b, x) => {
+      out.replaceChildren(...hits.slice(0, 15).map(v => dkItem(dkAbout(v.catno, v.label) || r.title, dkAbout(v.year, v.country, v.format), [v.owned ? "Yours: pick the track" : "Add this one", async (b, x) => {
+        if (v.owned) return dkWhich(v.id, r.title);
         x.querySelector(".dkerr")?.remove();
         const all = [...out.querySelectorAll("button")].filter(y => !y.disabled); all.forEach(y => { y.disabled = true; }); b.textContent = "Adding";
         try {      // never tried twice by itself: a slow answer could mean two copies on Discogs
           const done = await api(`${base}/collection/${v.id}`, { method: "POST" });
-          v.owned = true; b.textContent = "In your collection"; dk.lib = null;
-          $("#dkFind").value = r.title; $("#dkFind").oninput();
-          const text = "It's in your Discogs collection. Pick its track above.";
-          if (done.instance_id) dkUndoable(x, text, async () => { await api(`${base}/collection/${v.id}?instance=${done.instance_id}`, { method: "DELETE" }); v.owned = false; dk.lib = null; b.disabled = false; b.textContent = "Add this one"; $("#dkFind").oninput(); });
+          v.owned = true; dk.lib = null; dk.asked = ""; if (dk.s) dkMatchSoon();
+          return dkWhich(v.id, r.title, done.instance_id && (async () => { await api(`${base}/collection/${v.id}?instance=${done.instance_id}`, { method: "DELETE" }); v.owned = false; dk.lib = null; }));
         } catch (e) { b.textContent = "Add this one"; b.disabled = false; dkFail(x, "Didn't add it. " + e.message); }
         all.forEach(y => { if (y !== b) y.disabled = false; });
-      }, v.owned])));
+      }])));
       if (hits.length > 15 || !hits.length) out.insertAdjacentHTML("beforeend", `<p class="hint">${hits.length ? `Showing 15 of ${hits.length}. Type part of your catalog number to narrow it.` : "No pressing matches that."}</p>`);
     };
     cat.oninput = draw; draw();
