@@ -1398,7 +1398,8 @@ async function renderPlayer() {
           if (e.data === YT.PlayerState.ENDED) step(1);
           if (e.data === YT.PlayerState.PLAYING) $("#pPlay").innerHTML = ICO.pause;
           if (e.data === YT.PlayerState.PAUSED) $("#pPlay").innerHTML = ICO.play;
-        } } });
+        },
+                  onError: () => { const x = player.queue[player.i]; if (player.mode === "yt" && x?.id) playInstead(x, true); } } });     // deleted, private, or not allowed outside YouTube
     } else yt.loadVideoById({ videoId: q.id, startSeconds: startAt });
   } else {   // API blocked: plain embed (no progress bar)
     player.mode = "iframe";
@@ -1619,10 +1620,33 @@ async function prefetchNext() {
 audio().addEventListener("error", () => {
   const q = player.queue[player.i];
   if (player.mode !== "audio" || !q?.id || !audio().src.endsWith(`/api/stream/${q.id}`)) return;
-  q.noStream = true; player.deck = false; player.pitch = 0; loadingNote(false);
-  $("#pNote").textContent = "Couldn't stream that track through the server, so it's back on the YouTube player (no pitch).";
-  renderPlayer();
+  playInstead(q, false);
 });
+// A track won't play. Try another upload of it, then Apple's 30-second preview. If the video still exists and only the server
+// can't stream it, the YouTube player gets a go first.
+async function playInstead(q, watched) {
+  const r = player.rec, here = () => player.rec === r && player.queue[player.i] === q;
+  if (q.finding) return; q.finding = true;
+  loadingNote(false); $("#pNote").textContent = "That one won't play. Looking for another copy…";
+  (q.bad ||= []).push(q.id);
+  let out = null;
+  try { out = await api(`/api/yt/instead?bad=${q.bad.join(",")}&artist=${encodeURIComponent(q.artist || "")}&title=${encodeURIComponent(q.track || "")}&duration=${encodeURIComponent(q.dur || "")}`); } catch {}
+  let note = "";
+  if (!watched && !(out?.gone)) { q.noStream = true; q.bad.pop(); note = "Couldn't stream that track through the server, so it's on the YouTube player (no pitch)."; }
+  else if (out?.hit && q.bad.length < 4) { Object.assign(q, { id: out.hit.id, via: "another upload on YouTube", noStream: false }); note = "The linked video wouldn't play, so this is another upload of the track."; }
+  else {
+    const pv = q.track ? await api(`/api/preview?artist=${encodeURIComponent(q.artist || "")}&title=${encodeURIComponent(q.track)}`).catch(() => []) : [];
+    q.id = null; q.noStream = false;
+    if (pv[0]) { q.url = pv[0].url; q.via = "Apple preview (30s)"; note = "Not on YouTube any more, so this is Apple's 30-second preview."; } else { q.failed = true; }
+  }
+  q.finding = false;
+  if (!here()) return;           // you've moved on; it's fixed for next time
+  if (q.failed && player.queue.some(x => !x.failed)) { $("#pNote").textContent = `Skipped ${q.pos || "a track"}: it's not on YouTube any more, and Apple doesn't have it.`; return step(1); }
+  player.deck = player.deck && !q.noStream; if (q.noStream) player.pitch = 0;
+  if (q.url) player.forceVideo = false;
+  await renderPlayer();
+  if (here()) $("#pNote").textContent = q.failed ? "It's not on YouTube any more, and Apple doesn't have it." : note;
+}
 $("#pPitchBtn").onclick = () => {
   const open = $("#pitchPanel").classList.toggle("hidden") === false;
   $("#pPitchBtn").classList.toggle("on", open); document.body.classList.toggle("pitch-open", open);

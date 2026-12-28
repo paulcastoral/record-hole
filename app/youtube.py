@@ -40,15 +40,14 @@ def raw_search(query, n=6):
              "channel": e.get("channel") or e.get("uploader")} for e in info.get("entries") or [] if e.get("id")]
 
 
-def best_match(artist, title, duration=None, record=None):
-    key = f"yt:{_norm(artist)}|{_norm(title)}|{duration or ''}"
+def ranked(artist, title, duration=None):
+    """Every good match, best first."""
+    key = f"yt2:{_norm(artist)}|{_norm(title)}|{duration or ''}"
     hit = db.cache_get(key, TTL)
     if hit is not None:
-        return hit or None
-    results = raw_search(f"{artist} {title}")
-    want = _secs(duration)
-    best, score = None, 0.0
-    for r in results:
+        return hit
+    want, out = _secs(duration), []
+    for r in raw_search(f"{artist} {title}"):
         hay = f'{r["title"]} {r.get("channel") or ""}'
         s = _sim(title, r["title"]) * 0.6 + _sim(artist, hay) * 0.4
         if want and r.get("duration"):
@@ -56,11 +55,32 @@ def best_match(artist, title, duration=None, record=None):
             s += 0.15 if off <= 10 else 0.05 if off <= 30 else -0.15 if off > 120 else 0
         if r.get("duration") and r["duration"] > 1500:   # skip hour-long mixes
             s -= 0.5
-        if s > score:
-            best, score = r, s
-    out = {**best, "score": round(score, 2)} if best and score >= 0.6 else {}
+        if s >= 0.6:
+            out.append({**r, "score": round(s, 2)})
+    out.sort(key=lambda r: -r["score"])
     db.cache_put(key, out)
-    return out or None
+    return out
+
+
+def best_match(artist, title, duration=None, skip=()):
+    return next((r for r in ranked(artist, title, duration) if r["id"] not in skip and not is_gone(r["id"])), None)
+
+
+# ------------------------------------------------------------------ videos that no longer exist
+GONE_TTL = 60 * 60 * 24 * 7        # look again after a week
+
+
+def is_gone(video_id):
+    return bool(db.cache_get(f"ytgone:{video_id}", GONE_TTL))
+
+
+def note_failure(video_id, error):
+    """Remember a deleted, private or blocked video. YouTube merely refusing us right now doesn't count."""
+    t = str(error).lower().replace("’", "'")
+    if re.search(r"try again later|requested format|not a bot|confirm your age", t):
+        return
+    if re.search(r"video unavailable|private video|has been removed|no longer available|terminated|video is not available|not made this video available|does not exist|copyright", t):
+        db.cache_put(f"ytgone:{video_id}", {"why": str(error)[:200]})
 
 
 # ------------------------------------------------------------------ deck mode: stream audio through this server
@@ -170,7 +190,11 @@ def ensure_audio(video_id):
         if hit:
             return hit
         os.makedirs(AUDIO_DIR, exist_ok=True)
-        path = download_audio(video_id, AUDIO_DIR)
+        try:
+            path = download_audio(video_id, AUDIO_DIR)
+        except Exception as e:
+            note_failure(video_id, e)
+            raise
         if not os.path.exists(path):
             path = cached_path(video_id)
         if not path:

@@ -1634,6 +1634,18 @@ def yt_lookup(artist: str, title: str, duration: str = ""):
     return hit
 
 
+@app.get("/api/yt/instead")
+def yt_instead(bad: str, artist: str = "", title: str = "", duration: str = ""):
+    """A video wouldn't play. Is it gone for good, and is there another upload of the same track? bad: ids already tried, newest last."""
+    from . import youtube
+    ids = [b for b in bad.split(",") if re.fullmatch(r"[\w-]{11}", b)]
+    try:
+        hit = youtube.best_match(artist, title, duration or None, skip=ids) if title else None
+    except Exception:
+        hit = None
+    return {"gone": bool(ids) and youtube.is_gone(ids[-1]), "hit": hit}
+
+
 @app.get("/api/stream/{video_id}")
 def stream(video_id: str, request: Request):
     """Deck mode: stream a YouTube track's audio through this server so the browser can pitch it."""
@@ -1641,10 +1653,14 @@ def stream(video_id: str, request: Request):
     from . import youtube
     if not re.fullmatch(r"[\w-]{11}", video_id):
         raise HTTPException(400, "Bad video id")
+    if youtube.is_gone(video_id) and not youtube.cached_path(video_id):
+        raise HTTPException(410, "That video is no longer on YouTube")
     try:
         path = youtube.ensure_audio(video_id)          # downloaded once, then served from disk
         status, headers, body = youtube.serve_file(path, request.headers.get("range"))
     except Exception as e:
+        if youtube.is_gone(video_id):
+            raise HTTPException(410, "That video is no longer on YouTube") from e
         try:   # fall back to relaying YouTube directly
             status, headers, body = youtube.proxy(video_id, request.headers.get("range"))
         except Exception:
@@ -1663,12 +1679,14 @@ def prefetch(video_id: str):
 
 @app.get("/api/preview")
 def preview(artist: str, title: str):
-    """Fallback 30s preview from Apple's public search API when a release has no videos."""
+    """Fallback 30s preview from Apple when YouTube has nothing. Best match first; a clearly different track isn't offered."""
+    from .analyze import _sim
     term = f"{artist} {title}".strip()
     try:
         r = httpx.get("https://itunes.apple.com/search",
-                      params={"term": term, "media": "music", "entity": "song", "limit": 5}, timeout=10)
-        hits = [h for h in r.json().get("results", []) if h.get("previewUrl")]
+                      params={"term": term, "media": "music", "entity": "song", "limit": 10}, timeout=10)
+        score = lambda h: _sim(title, h.get("trackName")) * 0.6 + _sim(artist, h.get("artistName")) * 0.4
+        hits = sorted((h for h in r.json().get("results", []) if h.get("previewUrl") and score(h) >= 0.72), key=score, reverse=True)
     except Exception:
         hits = []
     return [{"url": h["previewUrl"], "title": f"{h.get('artistName')} – {h.get('trackName')}"} for h in hits]
