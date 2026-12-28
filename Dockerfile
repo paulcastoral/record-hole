@@ -12,4 +12,4 @@ ENV RECORDHOLE_DB=/data/recordhole.db
 VOLUME /data
 EXPOSE 8077
 # YouTube changes often and yt-dlp keeps up, so refresh it on every start (fails quietly if offline).
-CMD ["sh", "-c", "pip install -q -U 'yt-dlp[default]' >/dev/null 2>&1 || true; exec uvicorn app.main:app --host 0.0.0.0 --port 8077"]
+CMD ["sh", "-c", "pip install -q -U 'yt-dlp[default]' >/dev/null 2>&1 || true; exec uvicorn app.main:app --host 0.0.0.0 --port 8077 --timeout-graceful-shutdown 3"]

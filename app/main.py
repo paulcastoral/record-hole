@@ -203,6 +203,7 @@ def delete_user(uid: int):
     db.x("DELETE FROM set_items WHERE set_id IN (SELECT id FROM sets WHERE user_id=?)", (uid,))
     db.x("DELETE FROM sets WHERE user_id=?", (uid,))
     db.x("DELETE FROM users WHERE id=?", (uid,))
+    decks.ROOMS.pop(uid, None)
     return {"ok": True}
 
 
@@ -1875,6 +1876,11 @@ def export_set(sid: int):
                              headers={"Content-Disposition": f"attachment; filename=\"set.csv\"; filename*=UTF-8''{quote(s['name'], safe='')}.csv"})
 
 
+# ---------------------------------------------------------------- the Decks tab
+from . import decks  # noqa: E402  (it uses the functions above)
+app.include_router(decks.router)
+
+
 # ---------------------------------------------------------------- frontend
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
@@ -1890,7 +1896,7 @@ def index():
     picks up a new build right away instead of running a cached copy."""
     from fastapi.responses import HTMLResponse
     html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
-    for f in ("style.css", "app.js"):
+    for f in ("style.css", "app.js", "decks.js"):
         v = int(os.path.getmtime(os.path.join(STATIC, f)))
         html = html.replace(f'"/static/{f}"', f'"/static/{f}?v={v}"')
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})

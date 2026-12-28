@@ -178,6 +178,7 @@ function show(view) {
   if (view === "digital") loadDigital();
   if (view === "settings") renderSettings();
   if (view === "attention") loadAttention();
+  if (view === "decks") openDecks(); else closeDecks();
   if (view === "home") renderHome();
   if (view === "dig" && state.dig) renderResults();   // pick up notation/theme changes
   if (view === "search") $("#sQ").focus();
@@ -2262,6 +2263,7 @@ async function metaChanged() {
   if (state.view === "dig") { const r = state.dig?.results?.find(x => x.id === mdlg.rid); if (r) { await refill(r); rerenderCard(r); } }
   if (!$("#trkModal").classList.contains("hidden")) loadTracks();
   if (state.view === "attention") loadAttention();
+  if (state.view === "decks") decksRefresh();
 }
 
 // ---------------------------------------------------------------- needs attention

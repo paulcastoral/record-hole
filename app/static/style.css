@@ -1162,3 +1162,50 @@ nav button { white-space: nowrap; }
 #view-attention #attnMsg a { color: inherit; text-decoration: underline; }
 #view-attention .attndo [data-a=use] { background: var(--accent); color: #1d1b18; }
 @media (max-width: 640px) { .attnwhat { flex: 1 1 60%; } }
+/* decks */
+#view-decks { --d1: #1D49C6; --d2: #a8500a; }
+[data-theme="night"] #view-decks { --d1: #8fb0ff; --d2: #ffb067; }
+#view-decks #dkTabs { margin: 0 0 12px; position: static; border-radius: 8px; overflow: hidden; }
+.dkpanel { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 12px; }
+.dkpanel h2 { margin: 0; font-size: 19px; } .dkpanel h3 { margin: 14px 0 6px; font-size: 13.5px; } .dkpanel p { margin: 8px 0; max-width: 75ch; }
+.dkpanel .hint { color: var(--ink); }
+.dkwarn { border-left: 6px solid var(--err); }
+.dkpair { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; }
+.dkpair .dkpanel { margin: 0; } #dkCards, #dkLevels { margin-bottom: 12px; }
+.dkdeck { display: flex; flex-direction: column; gap: 9px; border-top: 5px solid var(--d1); } .dkdeck.b { border-top-color: var(--d2); }
+.dkwho { font-weight: 700; color: var(--d1); } .b .dkwho { color: var(--d2); }
+.dktrack { display: flex; gap: 12px; align-items: center; min-height: 48px; } .dktrack b, .dktrack small { display: block; overflow-wrap: anywhere; } .dktrack small { color: var(--muted); font-size: 12.5px; }
+.dktrack .tthumb { width: 46px; height: 46px; border-radius: 4px; object-fit: cover; display: block; font-size: 9px; overflow: hidden; cursor: pointer; }
+.dknum { font-size: 40px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.dkbtns { display: flex; flex-wrap: wrap; gap: 8px; } .dkbtns:empty { display: none; } .dkbtns button:disabled { opacity: .45; }
+.dkcued { background: var(--panel2); border-radius: 6px; padding: 8px 10px; font-size: 13px; }
+.dkerr { color: var(--err); font-weight: 600; flex-basis: 100%; } .dkdone { flex-basis: 100%; font-size: 13px; }
+.dknote { font-size: 13.5px; min-height: 1.4em; }
+#view-decks .check { display: flex; align-items: center; gap: 8px; min-height: 34px; color: var(--ink); } #view-decks .check input { width: 19px; height: 19px; flex: none; }
+.dkgoes { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; } .dkgoes > label:not(.check) { display: flex; align-items: center; gap: 8px; }
+#dkSurprise { margin-left: auto; } #dkSurprise:disabled { opacity: .45; }
+.dkrow { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; padding: 8px 2px; border-top: 1px solid var(--line); }
+.dkrow .attnwhat { flex: 1 1 220px; } .dkrow.big { background: var(--sel); border: 0; border-radius: 8px; padding: 12px; }
+.dkfit { width: 86px; text-align: right; font-variant-numeric: tabular-nums; } .dkkey { width: 128px; }
+.dkfit b, .dkfit small, .dkkey b, .dkkey small { display: block; } .dkfit b { font-size: 17px; } .dkfit small, .dkkey small { font-size: 12px; color: var(--muted); }
+.dkkey.ok b { color: var(--good); } .dkrow.doubt { opacity: .8; }
+#dkFind, #dkDisc input { width: 100%; margin: 10px 0; font-size: 16px; } .dkopts { margin-top: 10px; }
+.dkbig { font-size: clamp(28px, 5vw, 44px) !important; line-height: 1.1; min-height: 2.2em; }
+#dk-see { display: flex; flex-wrap: wrap; gap: 24px 48px; align-items: center; } #dk-see.hidden { display: none; }
+.dkdial { flex: 1 1 300px; max-width: min(520px, 66vh); position: relative; margin: 0 auto; } .dkdial svg { display: block; width: 100%; }
+#dkRing { transform-origin: 210px 210px; transition: transform .2s linear; }
+.dkmid { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; color: #17211D; } .dkmid b { font-size: clamp(34px, 7vw, 60px); line-height: 1; font-variant-numeric: tabular-nums; }
+.dkside { flex: 1 1 320px; min-width: 0; }
+#dk-ear { background: #17211D; color: #fff; border-radius: 10px; padding: 9vh 5vw; } #dkEar { font-size: clamp(56px, 13vw, 150px); line-height: .98; margin: 0 0 24px; }
+#dkEar[data-tone=good] { color: #7FA2FF; } #dkEar[data-tone=bad] { color: #FFB067; } #dkEarSmall { font-size: clamp(18px, 3vw, 26px); min-height: 2.8em; } #dkRounds { border-top: 1px solid #5C6B64; padding-top: 16px; margin: 0; }
+.dkplot { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px 12px; font-size: 13px; margin: 12px 0; } .dkplot > div:first-child { display: flex; flex-direction: column; justify-content: space-between; } .dkplot svg { width: 100%; height: 260px; display: block; }
+.dkband { fill: var(--d1); opacity: .18; } #dkLine { stroke: var(--d2); } .dkends { grid-column: 2; display: flex; justify-content: space-between; }
+.dkbar { height: 12px; border-radius: 6px; background: var(--panel2); overflow: hidden; margin-top: 4px; } .dkbar i { display: block; height: 100%; width: 0; background: var(--d1); } .b .dkbar i { background: var(--d2); }
+#dkHow pre { background: #17211D; color: #fff; padding: 12px; border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+@media (max-width: 640px) { .dkrow .dkbtns { margin-left: auto; } .dkfit { text-align: left; width: 70px; } #dkSurprise { margin-left: 0; } }
+@media (prefers-reduced-motion: reduce) { #dkRing { transition: none; } }
+@media (max-width: 720px) {
+  header nav { flex-wrap: nowrap; gap: 0 !important; width: 100%; justify-content: space-between; }
+  header nav button { padding: 8px 7px !important; font-size: 13.5px !important; white-space: nowrap; }
+  .dkkey { width: 84px; } .dkrow .dkbtns { gap: 6px; }
+}
