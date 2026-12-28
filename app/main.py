@@ -781,6 +781,11 @@ def resolve(uid: int, kind: str, name: str):
     return {"id": best.get("id"), "name": engine._clean(best.get("title"))}
 
 
+def _havewant(it):
+    c = (it.get("stats") or {}).get("community") or {}
+    return {"have": c.get("in_collection") or 0, "want": c.get("in_wantlist") or 0} if c else {}
+
+
 @app.get("/api/users/{uid}/{kind}/{eid}/discography")
 def discography(uid: int, kind: str, eid: int, page: int = 1):
     if kind not in ("artist", "label"):
@@ -802,6 +807,7 @@ def discography(uid: int, kind: str, eid: int, page: int = 1):
                       "year": it.get("year") or None, "label": engine._clean(it.get("label")) or (info.get("name") if kind == "label" else ""),
                       "catno": it.get("catno"), "format": it.get("format"), "role": it.get("role"),
                       "thumb": it.get("thumb"), "uri": f"https://www.discogs.com/release/{rid}", "mine": mine.get(rid),
+                      **_havewant(it),
                       "tracklist": None, "lean": True})
     imgs = info.get("images") or []
     return {"kind": kind, "id": eid, "name": engine._clean(info.get("name")) or f"{kind} {eid}",

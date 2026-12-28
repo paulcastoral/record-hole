@@ -139,7 +139,8 @@ def handler(req: httpx.Request):
     if m:
         lid = int(m.group(1))
         items = [{"id": r["id"], "title": r["title"], "artist": r["artists"][0]["name"], "year": r["year"],
-                  "catno": r["labels"][0]["catno"], "thumb": ""} for r in RELEASES.values() if r["labels"][0]["id"] == lid]
+                  "catno": r["labels"][0]["catno"], "thumb": "",
+                  "stats": {"community": {"in_collection": r["community"]["have"], "in_wantlist": r["community"]["want"]}}} for r in RELEASES.values() if r["labels"][0]["id"] == lid]
         return j(page(items, req, "releases"))
     m = re.match(r"/artists/(\d+)/releases$", path)
     if m:

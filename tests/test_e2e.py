@@ -255,6 +255,7 @@ def test_search():
     assert disc["name"] == "Chez Damier" and disc["items"]
     ld = c.get(f"/api/users/{uid}/label/4/discography").json()
     assert ld["name"] == "Trax Records" and len(ld["items"]) == 25
+    assert all({"have", "want"} <= set(x) for x in ld["items"]), "counts are there to sort by"
     # dig from a label you don't own
     out = wait(c.post(f"/api/users/{uid}/dig", json={"base": "label:4", "depth": 1}).json())
     assert out["results"] and not {x["id"] for x in out["results"]} & {x["id"] for x in ld["items"]}

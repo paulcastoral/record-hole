@@ -785,6 +785,11 @@ function renderLibrary() {
 }
 $("#libFilter").oninput = renderLibrary;
 $("#libSort").onchange = renderLibrary;
+{ // cover size, remembered on this device
+  const size = $("#libSize"), set = v => $("#library").style.setProperty("--tile", v + "px");
+  size.value = store.get("libTile", innerWidth <= 720 ? 110 : 150); set(size.value);
+  size.oninput = () => { set(size.value); store.set("libTile", Number(size.value)); };
+}
 $("#libShuffle").onclick = () => { lib.seed = Math.random(); $("#libSort").value = "shuffle"; renderLibrary(); };
 $("#libStyles").onclick = e => { const b = e.target.closest("button"); if (!b) return; const n = b.dataset.s; lib.styles.has(n) ? lib.styles.delete(n) : lib.styles.add(n); renderLibrary(); };
 $$("#libTabs [data-kind]").forEach(b => b.onclick = () => { lib.kind = b.dataset.kind; lib.styles.clear(); $$("#libTabs [data-kind]").forEach(x => x.classList.toggle("on", x === b)); renderLibrary(); });
@@ -2146,16 +2151,54 @@ async function openEntity(kind, id, page = 1) {
     if (run !== srch.run) return;
     srch.ent = d; srch.page = d.page;
     if (page === 1 && history.state?.view === "entity" && !history.state.name) history.replaceState({ ...history.state, name: d.name }, "");
-    srch.items = page === 1 ? d.items : srch.items.concat(d.items);
+    if (page === 1) srch.items = d.items; else addReleases(d.items);
     $("#sHead").innerHTML = `<div class="ehead">
       <div class="cv ${d.image ? "" : "ini"}" style="background-image:url('${esc(d.image || "")}');${kind === "label" ? "border-radius:8px" : ""}">${d.image ? "" : esc(initials(d.name))}</div>
       <div><button id="entBack" class="ghost sm">← Back</button><h2>${esc(d.name)}</h2>
         ${d.profile ? `<p>${esc(d.profile.replace(/\[[a-z]=?([^\]]*)\]/gi, "$1"))}</p>` : ""}
-        <button id="entDig">⛏ Dig from ${kind}</button> <a href="https://www.discogs.com/${kind}/${d.id}" target="_blank"><button class="ghost">Discogs ↗</button></a></div></div>`;
-    $("#sBody").innerHTML = `<div class="tiles">${srch.items.map(recTile).join("")}</div>`;
-    $("#sMore").classList.toggle("hidden", d.page >= d.pages);
+        <div class="entbtns"><button id="entDig">⛏ Dig from ${kind}</button><a href="https://www.discogs.com/${kind}/${d.id}" target="_blank"><button class="ghost">Discogs ↗</button></a>
+          <select id="entSort" aria-label="Sort releases"></select><span id="entNote" class="mono muted" style="font-size:12px"></span></div></div></div>`;
+    srch.pages = d.pages;
+    drawEntity();
+    if (page === 1 && entSort.get(`${kind}:${id}`)) await loadWhole();      // coming back to a label you'd sorted
   } catch (err) { $("#sHead").innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 }
+
+// Sorting a label or artist page. Discogs hands releases over 100 at a time, so a sort first fetches the rest (up to ENT_PAGES).
+const entSort = new Map(), ENT_PAGES = 15;
+const ENT_SORTS = { new: "Year, newest", old: "Year, oldest", title: "Title A–Z", artist: "Artist A–Z", catno: "Catalog number", want: "Most wanted", have: "Most collected" };
+function sortReleases(list, by) {
+  const text = k => (a, b) => !a[k] - !b[k] || String(a[k] || "").localeCompare(String(b[k] || ""), undefined, { numeric: true, sensitivity: "base" });
+  const num = (k, dir) => (a, b) => !a[k] - !b[k] || dir * ((a[k] || 0) - (b[k] || 0));       // unknowns go last either way
+  return list.slice().sort({ new: num("year", -1), old: num("year", 1), title: text("title"), artist: text("artist"), catno: text("catno"), want: num("want", -1), have: num("have", -1) }[by]);
+}
+function drawEntity(busy = "") {
+  const en = srch.ent, by = entSort.get(`${en.kind}:${en.id}`) || "new", has = k => srch.items.some(r => r[k]);
+  const more = srch.page < srch.pages;
+  $("#entSort").innerHTML = Object.entries(ENT_SORTS).filter(([k]) => k === by || !["artist", "catno", "want", "have"].includes(k) || has(k))
+    .map(([k, n]) => `<option value="${k}" ${k === by ? "selected" : ""}>${n}</option>`).join("");
+  $("#entNote").textContent = busy || (more ? `First ${fmtNum(srch.items.length)} releases loaded` : `${fmtNum(srch.items.length)} release${srch.items.length === 1 ? "" : "s"}`);
+  $("#sBody").innerHTML = `<div class="tiles">${sortReleases(srch.items, by).map(recTile).join("")}</div>`;
+  $("#sMore").classList.toggle("hidden", !more || !!busy);
+}
+async function loadWhole() {
+  const en = srch.ent, run = srch.run = (srch.run || 0) + 1, last = Math.min(srch.pages, ENT_PAGES);
+  try {
+    while (srch.page < last) {
+      drawEntity(`Loading the rest to sort them… ${srch.page} of ${last}`);
+      const d = await api(`/api/users/${state.uid}/${en.kind}/${en.id}/discography?page=${srch.page + 1}`);
+      if (run !== srch.run) return;
+      addReleases(d.items); srch.page++;
+    }
+    drawEntity();
+  } catch (err) { if (run === srch.run) { drawEntity(); $("#entNote").textContent = `Only sorted the ${fmtNum(srch.items.length)} loaded so far: ${err.message}`; } }
+}
+function addReleases(items) { const have = new Set(srch.items.map(r => r.id)); srch.items = srch.items.concat(items.filter(r => !have.has(r.id))); }
+$("#sHead").addEventListener("change", e => {
+  if (e.target.id !== "entSort" || !srch.ent) return;
+  entSort.set(`${srch.ent.kind}:${srch.ent.id}`, e.target.value);
+  drawEntity(); loadWhole();
+});
 
 async function digFromEntity(kind, id, name) {
   show("dig");

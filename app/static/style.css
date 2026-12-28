@@ -314,6 +314,13 @@ h5 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing
 .libbar { display: flex; gap: 10px; margin-bottom: 12px; }
 .libbar input { flex: 1; padding: 11px 14px; font-size: 15px; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 18px 12px; }
+#library { --tile: 148px; grid-template-columns: repeat(auto-fill, minmax(min(var(--tile), 100%), 1fr)); }
+.libsize { display: flex; align-items: center; gap: 8px; flex: none; }
+.libsize input[type=range] { width: 130px; flex: none; padding: 0; }
+.libsize i { width: 9px; height: 9px; border: 1.5px solid var(--muted); border-radius: 2px; flex: none; }
+.libsize i.big { width: 17px; height: 17px; }
+.entbtns { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.entbtns select { width: auto; }
 .tile { cursor: pointer; min-width: 0; }
 .tile .cv { aspect-ratio: 1; border-radius: 2px; background: var(--panel2) center/cover no-repeat; position: relative; }
 .tile .cv.ini { font-size: 34px; }
@@ -332,7 +339,7 @@ h5 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing
 .recacts button { white-space: nowrap; }
 .recacts .ghost.on { color: var(--accent); border-color: var(--accent); }
 .rectracks { overflow-y: auto; border-top: 1px solid var(--line); margin-top: 8px; padding-top: 6px; }
-@media (max-width: 720px) { .ctabs { margin: -14px -14px 10px; } .tiles { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); } .rechead .big { width: 110px; height: 110px; } }
+@media (max-width: 720px) { .libbar:has(.libsize) { flex-wrap: wrap; } .libbar:has(.libsize) > input { flex: 1 0 100%; } .libbar:has(.libsize) > select { flex: 1; min-width: 0; } .libsize input[type=range] { width: 100px; } .ctabs { margin: -14px -14px 10px; } .tiles { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); } .rechead .big { width: 110px; height: 110px; } }
 
 /* ---------- v3: player ---------- */
 .player { height: auto; flex-direction: column; align-items: stretch; gap: 4px; padding: 8px 16px 6px; }
