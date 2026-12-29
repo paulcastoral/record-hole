@@ -309,6 +309,18 @@ def for_printer(im, sideways=False):
     return im
 
 
+def nudge(im, x=0.0, y=0.0):
+    """Move the print on the label, in inches, to make up for how the roll sits. Stops before anything would be cut off."""
+    ink = im.convert("L").point(lambda p: 255 - p).getbbox()
+    if not ink or not (x or y):
+        return im
+    dx = max(-ink[0], min(round(x * DPI), im.width - ink[2]))
+    dy = max(-ink[1], min(round(y * DPI), im.height - ink[3]))
+    out = Image.new("1", im.size, 1)
+    out.paste(im, (dx, dy))
+    return out
+
+
 def pdf(im):
     b = io.BytesIO()
     im.save(b, "PDF", resolution=DPI)

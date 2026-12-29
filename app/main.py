@@ -910,18 +910,28 @@ def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: Non
         raise ValueError("No tracklist for this record yet. Open it once so its details load.")
     artist = t.get("artist") or c.get("artist") or ""
     cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
-    res = analyze.analyze_track(artist, t["title"], t.get("video"), allow_youtube, progress, length=t.get("duration"),
-                                listen=bool(by_hand and cur and cur["bpm_src"] == "recco"))
+    key_only = bool(cur and cur["bpm"] and not cur["mkey"] and not overwrite)      # it has a BPM: leave that be and go find the key
+    look = lambda **k: analyze.analyze_track(artist, t["title"], t.get("video"), allow_youtube, progress, length=t.get("duration"), **k)
+    res = look(listen=bool(by_hand and cur and cur["bpm_src"] == "recco" and not key_only), need_key=key_only)
+    keyed = res
+    if not res.get("key") and not (cur and cur["mkey"]):       # looked up with a BPM but no key: listen for that
+        try:
+            keyed = look(listen=True, need_key=True)
+        except Exception:                                      # the BPM is still worth having
+            pass
+    if key_only and not keyed.get("key"):
+        raise ValueError("Couldn't work out the key.")
+    keep = keep or key_only
     cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
     vals = {"src_title": res["source_title"], "src_url": res["source_url"]}
     has = lambda col, ok: cur and (cur[ok] or (keep and cur[col]))
     if overwrite or not has("bpm", "bpm_ok"):
         vals.update(bpm=f'{res["bpm"]:g}', bpm_src=res["source"], bpm_ok=0,
                     alt_bpm=f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None)
-    if res.get("key") and (overwrite or not has("mkey", "key_ok")):
-        vals.update(mkey=res["key"], key_src=res["source"], key_ok=0, key_name=res["key_name"])
+    if keyed.get("key") and (overwrite or not has("mkey", "key_ok")):
+        vals.update(mkey=keyed["key"], key_src=keyed["source"], key_ok=0, key_name=keyed["key_name"])
     meta = set_meta(rid, pos, None, **vals)
-    return {"analysis": res, "meta": meta}
+    return {"analysis": {**res, "key": keyed.get("key"), "key_name": keyed.get("key_name"), "key_conf": keyed.get("key_conf")}, "meta": meta, "key_only": key_only}
 
 
 @app.post("/api/users/{uid}/meta/{rid}/analyze")
@@ -940,16 +950,17 @@ APPLE_GAP = 3.2       # seconds between searches: Apple allows about 20 a minute
 APPLE_WAITS = (4, 8, 20, 60, 120, 300)   # after a refusal; they often come singly, so start short
 
 
-def scan_todo(uid):
-    """(release_id, position) still without a BPM and not already known to be missing everywhere. Whole records together, in a
+def scan_todo(uid, keys=False):
+    """Tracks still without a BPM or key (keys: only those with a BPM and no key) and not already known to be missing everywhere. Whole records together, in a
     fixed shuffled order, so a small trial is a fair sample of the collection."""
-    have = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM track_meta WHERE bpm IS NOT NULL")}
+    have = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM track_meta WHERE bpm IS NOT NULL AND mkey IS NOT NULL")}
+    no_key = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM track_meta WHERE bpm IS NOT NULL AND mkey IS NULL")}
     miss = {(m["release_id"], m["position"]) for m in db.q("SELECT release_id, position FROM scan_miss WHERE recco=1")}
     rows = {}
     for t in tracks(uid, "collection", "", 10 ** 9)["tracks"]:
         k = (t["release_id"], t["position"])
-        if t["position"] and t["title"] and k not in have and k not in miss:
-            rows.setdefault(t["release_id"], []).append((t["position"], t["artist"] or "", t["title"], t.get("duration") or ""))
+        if t["position"] and t["title"] and k not in have and k not in miss and (k in no_key or not keys):
+            rows.setdefault(t["release_id"], []).append((t["position"], t["artist"] or "", t["title"], t.get("duration") or "", k in no_key))
     return sorted(rows.items(), key=lambda r: (r[0] * 2654435761) % 2 ** 32)
 
 
@@ -973,6 +984,7 @@ def scan_status(uid: int):
 
 class ScanReq(BaseModel):
     records: int | None = None    # how many records to try; None = all of them
+    keys: bool = False            # only tracks that have a BPM and no key
     retry: bool = False           # look again for tracks nobody had last time
 
 
@@ -996,7 +1008,7 @@ def start_scan(uid: int, body: ScanReq):
     def work(progress):
         if body.retry:
             db.x("DELETE FROM scan_miss WHERE release_id IN (SELECT release_id FROM items WHERE user_id=? AND kind='collection')", (uid,))
-        flat = [(rid, *t) for rid, ts in scan_todo(uid)[:body.records] for t in ts]
+        flat = [(rid, *t) for rid, ts in scan_todo(uid, body.keys)[:body.records] for t in ts]
         out = {"looked": 0, "found": 0, "recco": 0, "apple": 0, "missing": 0, "failed": 0, "stopped": None, "recco_off": False}
         last = {"recco": 0.0, "apple": 0.0}
         seen, bad, began = {}, 0, time.time()      # seen: the same track on another pressing isn't looked up twice
@@ -1017,11 +1029,12 @@ def start_scan(uid: int, body: ScanReq):
                         progress(out["looked"] / len(flat), f"{where} · asked to take a break. Trying again in {wait} seconds")
                     pause(wait)
 
-        def look(artist, title, length):
+        def look(artist, title, length, key_only):
+            res = None
             if not out["recco_off"]:
                 try:
                     res = ask("recco", RECCO_GAP, RECCO_WAITS, lambda: analyze.find_recco(artist, title, length))
-                    if res:
+                    if res and res.get("key"):
                         return res
                 except analyze.LookupBusy:
                     out["recco_off"] = True         # carry on with Apple; these get another look next time
@@ -1029,17 +1042,22 @@ def start_scan(uid: int, body: ScanReq):
                 ap = ask("apple", APPLE_GAP, APPLE_WAITS, lambda: analyze.find_apple_strict(artist, title))
             except (analyze.AppleBusy, httpx.HTTPError, ValueError) as e:
                 raise Stopped("Apple stopped answering. Run it again later and it picks up from here.") from e
-            return analyze.analyze_apple(ap) if ap else None
+            heard = analyze.analyze_apple(ap) if ap else None
+            if not res:
+                return heard
+            if heard and heard.get("key"):        # looked up with a BPM but no key: take the key from the audio
+                return {**res, "key": heard["key"], "key_name": heard["key_name"], "key_source": "apple"}
+            return None if key_only else res
 
         try:
-            for n, (rid, pos, artist, title, length) in enumerate(flat):
+            for n, (rid, pos, artist, title, length, key_only) in enumerate(flat):
                 each = (time.time() - began) / n if n >= 10 else 3
                 where = f"{n + 1} of {len(flat)}"
                 progress(n / len(flat), f"{where} · {artist} – {title} · about {max(1, round((len(flat) - n) * each / 60))} min left")
-                same = (artist.lower(), title.lower(), length)
+                same = (artist.lower(), title.lower(), length, key_only)
                 try:
                     if same not in seen:
-                        seen[same] = look(artist, title, length)
+                        seen[same] = look(artist, title, length, key_only)
                     res, bad = seen[same], 0
                 except Stopped:
                     raise
@@ -1056,13 +1074,15 @@ def start_scan(uid: int, body: ScanReq):
                     out["missing"] += 1
                     continue
                 cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
-                if cur and cur["bpm"]:
-                    continue              # someone filled it in meanwhile
-                src = res["source"]
-                vals = {"src_title": res["source_title"], "src_url": res["source_url"], "bpm": f'{res["bpm"]:g}', "bpm_src": src,
-                        "bpm_ok": 0, "alt_bpm": f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None}
+                src, vals = res["source"], {}
+                if not (cur and cur["bpm"]):      # only fill gaps: someone may have been here meanwhile
+                    vals.update(bpm=f'{res["bpm"]:g}', bpm_src=src, bpm_ok=0, alt_bpm=f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None)
                 if res.get("key") and not (cur and cur["mkey"]):
-                    vals.update(mkey=res["key"], key_src=src, key_ok=0, key_name=res["key_name"])
+                    vals.update(mkey=res["key"], key_src=res.get("key_source", src), key_ok=0, key_name=res["key_name"])
+                    src = src if "bpm" in vals else vals["key_src"]
+                if not vals:
+                    continue
+                vals.update(src_title=res["source_title"], src_url=res["source_url"])
                 set_meta(rid, pos, None, **vals)
                 out["found"] += 1
                 out[src] += 1
@@ -1110,7 +1130,7 @@ def analyze_set(sid: int, body: AnalyzeReq):
 
 
 # ---------------------------------------------------------------- printed labels
-LABEL_DEFAULTS = {"w": 4.0, "h": 2.0, "qr": True, "sideways": False, "printer": ""}
+LABEL_DEFAULTS = {"w": 4.0, "h": 2.0, "qr": True, "sideways": False, "printer": "", "x": -0.12, "y": 0.05}      # x, y: measured on a GX420d
 
 
 class LabelCfg(BaseModel):
@@ -1119,6 +1139,8 @@ class LabelCfg(BaseModel):
     qr: bool = True
     sideways: bool = False
     printer: str = ""
+    x: float = Field(0, ge=-0.5, le=0.5)        # inches to move the print, as it leaves the printer: right, down
+    y: float = Field(0, ge=-0.5, le=0.5)
 
 
 class LabelPrint(LabelCfg):
@@ -1185,7 +1207,7 @@ def print_label(uid: int, rid: int, body: LabelPrint):
     from . import labels
     im = draw_label(uid, rid, body.w, body.h, body.qr, body.keys)
     try:
-        labels.send(body.printer, labels.zpl(labels.for_printer(im, body.sideways), body.copies))
+        labels.send(body.printer, labels.zpl(labels.nudge(labels.for_printer(im, body.sideways), body.x, body.y), body.copies))
     except labels.LabelError as e:
         raise HTTPException(400, str(e)) from e
     return {"ok": True}

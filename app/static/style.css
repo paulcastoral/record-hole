@@ -1144,6 +1144,7 @@ nav button { white-space: nowrap; }
 .labcustom.hidden { display: none; }
 .labopts select { min-width: 190px; } .labopts input { width: 84px; }
 .labchecks { display: flex; gap: 6px 20px; flex-wrap: wrap; }
+.labnudge { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; } .labnudge > :first-child { margin-right: 4px; } #labNudge { font-size: 12px; margin-left: 6px; }
 .labgo { justify-content: flex-end; gap: 10px; flex-wrap: wrap; } .labgo #labLine { margin-right: auto; }
 #labCmd { display: block; user-select: all; overflow-wrap: anywhere; background: #161615; color: #f3efe6; padding: 10px 12px; border-radius: 6px; margin-bottom: 8px; font-size: 12.5px; }
 .labgo button:disabled { opacity: .45; }

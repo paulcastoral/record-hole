@@ -198,7 +198,7 @@
     <div class="attnhead"><h2>Needs attention</h2><p id="attnSum" class="muted" role="status"></p></div>
     <div class="ctabs" id="attnTabs"><button data-t="check">Check BPM</button><button data-t="no_bpm">No BPM</button><button data-t="no_key">No key</button></div>
     <p id="attnHint" class="hint"></p>
-    <div class="libbar"><input id="attnQ" placeholder="🔍  Search artists, records and tracks" aria-label="Search this list"></div>
+    <div class="libbar"><input id="attnQ" placeholder="🔍  Search artists, records and tracks" aria-label="Search this list"><button id="attnKeys" class="hidden">⚡ Find all missing keys</button></div>
     <div id="attnMsg" class="hint" role="status"></div>
     <div id="attnList"></div>
   </section>
@@ -381,6 +381,10 @@
     <label>Printer<select id="labWhere"></select></label>
     <div id="labMac" class="hidden"><p class="hint" style="margin:0 0 8px">Switch the Zebra on, plug it into the Mac, then paste this into Terminal on that Mac. You only do this once: it starts by itself after that.</p>
       <code id="labCmd" class="cmd"></code> <button id="labCopy" class="ghost sm">Copy</button></div>
+    <div class="labnudge"><span>Move the print</span>
+      <button class="ghost sm" data-nx="-1" data-ny="0" aria-label="Left">←</button><button class="ghost sm" data-nx="1" data-ny="0" aria-label="Right">→</button>
+      <button class="ghost sm" data-nx="0" data-ny="-1" aria-label="Up">↑</button><button class="ghost sm" data-nx="0" data-ny="1" aria-label="Down">↓</button>
+      <span id="labNudge" class="mono muted"></span></div>
     <label id="labAddr" class="hidden">Printer address<input id="labPrinter" autocomplete="off" spellcheck="false" placeholder="192.168.8.50, or /dev/usb/lp0"></label>
     <div class="row labgo"><button id="labLine" class="ghost" title="Do this after loading a new roll. It feeds a few blank labels.">New roll: line up</button><button id="labPdf" class="ghost">Open PDF to print</button><button id="labPrint">Print</button></div>
   </div>

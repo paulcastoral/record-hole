@@ -323,16 +323,16 @@ def analyze_apple(ap):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def analyze_track(artist, title, video_url=None, allow_youtube=True, progress=lambda m: None, length=None, listen=False):
+def analyze_track(artist, title, video_url=None, allow_youtube=True, progress=lambda m: None, length=None, listen=False, need_key=False):
     """BPM and key (Camelot) with source info: looked up on ReccoBeats, else worked out from audio (Apple, then YouTube).
-    listen: skip the lookup and go by the audio."""
+    listen: skip the lookup and go by the audio. need_key: an answer without a key won't do, so keep looking."""
     if not listen:
         progress("Looking it up on ReccoBeats")
         try:
             res = find_recco(artist, title, length)
         except LookupBusy:
             res = None
-        if res:
+        if res and (res.get("key") or not need_key):
             return res
     work = tempfile.mkdtemp(prefix="rh-")
     try:

@@ -61,7 +61,7 @@ def test_print_over_the_network_and_settings():
         s, _ = srv.accept()
         while b := s.recv(65536):
             got.append(b)
-    t = threading.Thread(target=printer)
+    t = threading.Thread(target=printer, daemon=True)
     t.start()
     at = f"127.0.0.1:{srv.getsockname()[1]}"
     assert c.post(f"/api/users/{uid}/release/1003/label/print", json={"w": 3, "h": 2, "printer": at, "copies": 2}).json()["ok"]
@@ -91,4 +91,17 @@ def test_finding_missing_bpms_keeps_what_is_there(monkeypatch):
     ts = {t["position"]: t for t in c.get(f"/api/users/{uid}/release/1003").json()["tracklist"]}
     assert out["found"] == len(ts) and (ts["A1"]["bpm"], ts["A1"]["key"]) == ("118.7", "8A")
     db.x("DELETE FROM track_meta WHERE release_id=1003")
+    c.delete(f"/api/users/{uid}")
+
+
+def test_nudge_moves_but_never_cuts():
+    im = labels.render(REC, 4, 2)
+    box = lambda i: i.convert("L").point(lambda p: 255 - p).getbbox()
+    a, b = box(im), box(labels.nudge(im, -0.1, 0.05))
+    assert (b[0] - a[0], b[1] - a[1]) == (-20, 10) and b[2] - b[0] == a[2] - a[0]
+    far = box(labels.nudge(im, -0.5, 0.5))
+    assert far[0] == 0 and far[3] == im.height and far[2] - far[0] == a[2] - a[0]
+    uid = db.x("INSERT INTO users(name, username, token) VALUES('N', 'n', 'x')")
+    db.x("INSERT INTO user_prefs(user_id, key, value) VALUES (?, 'label', ?)", (uid, '{"w": 3, "h": 2, "printer": "mac:a"}'))
+    assert c.get(f"/api/users/{uid}/label-cfg").json()["x"] == -0.12, "settings saved before this get the correction"
     c.delete(f"/api/users/{uid}")

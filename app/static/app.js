@@ -2265,7 +2265,7 @@ function renderMeta(note = "") {
     <div class="hint" style="margin:0 0 4px">Minor${store.get("keyNote", "camelot") === "camelot" ? " (A)" : ""}</div><div class="camgrid" id="mdGrid">${grid("A")}</div>
     <div class="hint" style="margin:8px 0 4px">Major${store.get("keyNote", "camelot") === "camelot" ? " (B)" : ""}</div><div class="camgrid">${grid("B")}</div>
     <div class="row mdan">
-      <button id="mdAnalyze" class="ghost">⚡ ${d.bpm_src === "recco" ? "Second opinion from the audio" : "Find BPM &amp; key"}</button>
+      <button id="mdAnalyze" class="ghost">⚡ ${d.bpm && !d.key ? "Find the key" : d.bpm_src === "recco" ? "Second opinion from the audio" : "Find BPM &amp; key"}</button>
       <label class="check"><input type="checkbox" id="mdYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube if nothing else has it</label>
     </div>
     <div id="mdBar" class="progress hidden"><div></div><span></span></div>
@@ -2298,7 +2298,8 @@ $("#metaModal").onclick = async e => {
       const a = out.analysis;
       mdlg.data = await api(`/api/meta/${mdlg.rid}?pos=${encodeURIComponent(mdlg.pos)}`); mdlg.key = mdlg.data.key;
       const kept = (mdlg.data.bpm_ok && mdlg.data.bpm != a.bpm) || (mdlg.data.key_ok && mdlg.data.key !== a.key);
-      renderMeta(`${a.source === "recco" ? "ReccoBeats has" : "Heard"} ${a.bpm} BPM · ${fmtKey(a.key) || "?"} (${a.key_name || ""})${a.source === "recco" ? "" : `, confidence ${Math.round(a.bpm_conf * 100)}% / ${Math.round(a.key_conf * 100)}%`}.` +
+      if (out.key_only) renderMeta(`Found ${fmtKey(a.key)} (${a.key_name || ""}). The BPM is as you left it. Check the key by ear, then ✓ Looks right.`);
+      else renderMeta(`${a.source === "recco" ? "ReccoBeats has" : "Heard"} ${a.bpm} BPM · ${fmtKey(a.key) || "?"} (${a.key_name || ""})${a.source === "recco" ? "" : `, confidence ${Math.round(a.bpm_conf * 100)}% / ${Math.round(a.key_conf * 100)}%`}.` +
         (kept ? " A confirmed value was kept; type over it to change." : " Check it by ear, then ✓ Looks right."));
       metaChanged();
     } catch (err) { e.target.disabled = false; }
@@ -2338,7 +2339,7 @@ const attn = { tab: null, d: null, q: "", busy: new Set(), run: 0 };
 const ATTN_HINT = {
   check: "Scanned BPMs that look wrong, usually counted at half or double speed. Play the track, tap along, then pick one.",
   no_bpm: "Neither ReccoBeats nor Apple had these. Find what's missing also tries YouTube. Or pull the record and play it with the trainer.",
-  no_key: "These have a BPM but no key. The trainer can't hear keys, so look them up here or set them by ear.",
+  no_key: "These have a BPM but no key. The trainer can't hear keys, so look them up here or set them by ear. Your BPMs won't change.",
 };
 async function loadAttention() {
   const run = ++attn.run, uid = state.uid;
@@ -2355,7 +2356,7 @@ function renderAttention() {
   const d = attn.d; if (!d) return;
   $("#attnSum").textContent = `${d.with_bpm.toLocaleString()} of ${d.tracks.toLocaleString()} tracks have a BPM. ${d.confirmed.toLocaleString()} confirmed.`;
   $$("#attnTabs button").forEach(b => { b.classList.toggle("on", b.dataset.t === attn.tab); b.innerHTML = `${{ check: "Check BPM", no_bpm: "No BPM", no_key: "No key" }[b.dataset.t]} <span class="attnn">${attnCount(b.dataset.t)}</span>`; });
-  $("#attnHint").textContent = ATTN_HINT[attn.tab];
+  $("#attnHint").textContent = ATTN_HINT[attn.tab]; $("#attnKeys").classList.toggle("hidden", attn.tab !== "no_key" || !(d.no_key.length || attn.scan));
   const words = attn.q.toLowerCase().split(/\s+/).filter(Boolean), hit = (...v) => { const s = v.join(" ").toLowerCase(); return words.every(w => s.includes(w)); };
   const play = t => `<button class="ghost sm attnplay" data-a="play" data-r="${t.release_id}" data-p="${esc(t.position)}" aria-label="Play ${esc(t.title)}">▶</button>`;
   const none = `<p class="empty">${words.length ? "Nothing here matches that search." : attn.tab === "check" ? "No BPMs look wrong." : "Nothing missing here."}</p>`;
@@ -2376,6 +2377,25 @@ function renderAttention() {
 }
 $("#goAttn").onclick = () => show("attention");
 $("#attnTabs").onclick = e => { const b = e.target.closest("[data-t]"); if (b && attn.d) { attn.tab = b.dataset.t; $("#attnMsg").textContent = ""; renderAttention(); } };
+$("#attnKeys").onclick = async () => {
+  const b = $("#attnKeys"), uid = state.uid, say = m => { if (uid === state.uid) $("#attnMsg").textContent = m; };
+  if (attn.scan) { b.disabled = true; return api(`/api/users/${uid}/scan/stop`, { method: "POST" }).catch(() => {}); }
+  attn.scan = true; b.textContent = "Stop"; say("Starting…");
+  try {
+    const job = await api(`/api/users/${uid}/scan`, { method: "POST", body: { keys: true } });
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1500));
+      const j = await api(`/api/jobs/${job.id}`);
+      if (j.status === "running") { say(j.message); continue; }
+      if (j.status !== "done") throw new Error(j.error || "It stopped.");
+      const r = j.result;
+      say(!r.looked ? "ReccoBeats and Apple have already been asked about all of these. Try ⚡ on a record: that can also listen to YouTube." : `${r.stopped || "Done."} Found ${r.found} of ${r.looked} keys.${r.missing ? ` For the other ${r.missing}, try ⚡ on the record: that can also listen to YouTube.` : ""}${r.recco_off ? " ReccoBeats stopped answering, so run it again later for the rest." : ""}`);
+      break;
+    }
+  } catch (e) { say("⚠ " + e.message); }
+  attn.scan = false; b.disabled = false; b.textContent = "⚡ Find all missing keys";
+  if (state.view === "attention" && uid === state.uid) loadAttention();
+};
 $("#attnQ").oninput = e => { attn.q = e.target.value; renderAttention(); };
 $("#attnList").onclick = async e => {
   const b = e.target.closest("[data-a]"); if (!b) return;
@@ -2436,7 +2456,7 @@ async function labDraw() {
   const un = ts.filter(t => (t.bpm && t.bpm_ok === false) || (t.key && t.key_ok === false)).length;
   $("#labMissing").textContent = [miss ? `${miss} of ${ts.length} tracks need a BPM or key.` : "Every track has a BPM and key.", un ? `${un} not confirmed yet.` : ""].filter(Boolean).join(" ");
   $("#labFind").classList.toggle("hidden", !miss);
-  labReady();
+  labReady(); labNudged();
   try {
     const res = await fetch(`/api/users/${state.uid}/release/${r.id}/label.png?${labQuery()}`);
     if (!res.ok) { const d = (await res.json().catch(() => ({}))).detail; throw new Error(typeof d === "string" ? d : "That size won't work. Use 1 to 8 inches."); }
@@ -2458,6 +2478,16 @@ $("#labelModal").onchange = async e => {
 };
 // Which printer: one on a Mac that's running the print script, or an address typed in.
 const labAt = () => $("#labPrinter").value.trim();
+// The offset is kept the way the label leaves the printer, so it stays right if you turn the label sideways.
+const labTurned = () => lab.cfg.sideways || lab.cfg.w * 203 > 832;
+function labNudged() {
+  const { x, y } = lab.cfg, [r, d] = labTurned() ? [-y, x] : [x, y], say = (v, a, b) => Math.abs(v) < 0.005 ? "" : `${Math.abs(v).toFixed(2)}″ ${v < 0 ? a : b}`;
+  $("#labNudge").textContent = [say(r, "left", "right"), say(d, "up", "down")].filter(Boolean).join(", ") || "not moved";
+}
+$$(".labnudge button").forEach(b => b.onclick = () => {
+  const r = +b.dataset.nx, d = +b.dataset.ny, [x, y] = labTurned() ? [d, -r] : [r, d], add = (v, s) => Math.max(-.5, Math.min(.5, Math.round((v + s * .01) * 100) / 100));
+  lab.cfg.x = add(lab.cfg.x, x); lab.cfg.y = add(lab.cfg.y, y); labNudged(); labSave();
+});
 function labReady() { $("#labPrint").disabled = $("#labLine").disabled = !labAt() || lab.setup; }
 function labWhere() {
   const at = labAt(), macs = lab.macs.slice(), sel = $("#labWhere");
@@ -2607,7 +2637,7 @@ function renderSettings() {
     <p class="hint">YouTube's player has to stay visible (at least 200×200) or YouTube may stop it. <b>Audio only</b> streams the same tracks through your Record Hole server instead: no video, pitch is always ready, and each track takes a second or two longer to start.</p></section>
   <section><h3>BPM &amp; key analysis</h3><p>Looked up on ReccoBeats first. If it isn't there, this server works it out from the Apple preview, then YouTube.</p>
     <label class="check"><input type="checkbox" id="setYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube when nothing else has the track (most vinyl-only records)</label>
-    <p style="margin-top:14px"><b>Scan my collection.</b> Fills in BPM and key from ReccoBeats and Apple previews for every track that has no BPM. Results stay unconfirmed until you check them or play the record. It never changes a BPM that's already there.</p>
+    <p style="margin-top:14px"><b>Scan my collection.</b> Fills in BPM and key from ReccoBeats and Apple previews for every track that's missing one. Results stay unconfirmed until you check them or play the record. It never changes anything that's already there.</p>
     <p id="scanInfo" class="hint" role="status">Counting…</p>
     <div class="setrow"><button class="ghost sm" id="scanTry">Try 30 records</button><button class="ghost sm" id="scanAll">Scan everything</button>
       <button class="ghost sm hidden" id="scanStop">Stop</button></div></section>

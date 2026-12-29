@@ -52,6 +52,7 @@ def test_no_answer_is_not_no_match(monkeypatch, answer):
     assert e.value.wait == (7 if answer.status_code == 429 else None)
 
 
+real_track = analyze.analyze_track
 RES = {"bpm": 118.8, "alt_bpm": None, "key": "7A", "key_name": "D minor", "source": "recco", "source_title": "x", "source_url": "y"}
 
 
@@ -89,3 +90,34 @@ def test_second_opinion_listens_to_the_audio(uid, scan, monkeypatch):  # noqa: F
     for _ in range(2):
         wait(c.post(f"/api/users/{uid}/meta/1003/analyze?pos=A1", json={}).json())
     assert seen == [False, True]
+
+
+def test_finds_a_key_when_the_bpm_is_already_there(uid, scan, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(main, "RECCO_GAP", 0)
+    no_key = {**RES, "bpm": 99.0, "key": None, "key_name": None}
+    monkeypatch.setattr(analyze, "find_recco", lambda *a, **k: no_key)
+    monkeypatch.setattr(analyze, "find_apple", lambda a, t: {"url": "u", "title": "t", "page": "p"})
+    monkeypatch.setattr(analyze, "_download", lambda u, d: d)
+    monkeypatch.setattr(analyze, "decode", lambda *a, **k: None)
+    monkeypatch.setattr(analyze, "analyze_samples", lambda x: {"bpm": 61.0, "bpm_conf": 1, "tonic": "A", "scale": "minor", "key_conf": 1})
+    monkeypatch.setattr(analyze, "analyze_track", real_track)
+    meta = lambda pos: c.get("/api/meta/1003", params={"pos": pos}).json()
+    c.get(f"/api/users/{uid}/release/1003")
+    c.post(f"/api/users/{uid}/meta/1003?pos=A1", json={"bpm": "124", "key": ""})
+    assert wait(c.post(f"/api/users/{uid}/meta/1003/analyze?pos=A1", json={}).json())["key_only"]
+    m = meta("A1")
+    assert (m["bpm"], m["bpm_ok"], m["key"], m["key_src"], m["key_ok"]) == ("124", True, "8A", "apple", False)
+    assert wait(c.post(f"/api/users/{uid}/release/1003/analyze", json={}).json())["found"] == 1       # B1 had neither
+    assert (meta("B1")["bpm"], meta("B1")["bpm_src"], meta("B1")["key"]) == ("99", "recco", "8A")
+
+
+def test_scan_for_keys_only(uid, scan, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(main, "RECCO_GAP", 0)
+    t = c.get(f"/api/users/{uid}/tracks").json()["tracks"][0]
+    at = f"{t['release_id']}?pos={t['position']}"
+    c.post(f"/api/users/{uid}/meta/{at}", json={"bpm": "124", "key": ""})
+    monkeypatch.setattr(analyze, "find_recco", lambda *a, **k: RES)
+    out = wait(c.post(f"/api/users/{uid}/scan", json={"keys": True}).json())
+    m = c.get(f"/api/meta/{at}").json()
+    assert (out["looked"], out["found"], out["recco"]) == (1, 1, 1) and m["bpm"] == "124" and m["key"] == RES["key"]
+    assert wait(c.post(f"/api/users/{uid}/scan", json={"keys": True}).json())["looked"] == 0
