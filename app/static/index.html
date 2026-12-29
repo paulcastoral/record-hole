@@ -13,7 +13,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/static/style.css">
-<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("recordhole.theme")) || "hole"; } catch (e) {}</script>
+<script>try { document.documentElement.dataset.theme = JSON.parse(localStorage.getItem("recordhole.theme")) || "space"; Object.entries(JSON.parse(localStorage.getItem("recordhole.palVars")) || {}).forEach(([k, v]) => document.documentElement.style.setProperty("--" + k, v)); } catch (e) {}</script>
 </head>
 <body>
 <header>
@@ -31,10 +31,20 @@
     <select id="userSel"></select>
     <button id="syncBtn" class="ghost" title="Pull your collection and wantlist from Discogs">Sync</button>
     <button id="addUserBtn" class="ghost" title="Add a person">＋</button>
+    <button id="colBtn" class="ghost" title="Colors" aria-label="Colors" aria-expanded="false"><span id="colNow"></span></button>
     <button id="fullBtn" class="ghost hidden" title="Full screen (F)" aria-label="Full screen"><svg viewBox="0 0 24 24" width="1em" height="1em" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="vertical-align:-.12em"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg></button>
     <button id="settingsBtn" class="ghost" title="Settings">⚙</button>
   </div>
 </header>
+<section id="colPop" class="colpop hidden" aria-label="Colors">
+  <div class="colhead"><h2>Colors</h2><button id="colX" class="ghost" aria-label="Close">✕</button></div>
+  <div id="colSw" class="colsw"></div>
+  <button id="colMatch">Match the record that's playing</button>
+  <label class="check"><input type="checkbox" id="colFollow"> Change with every record</label>
+  <div id="colPicks"></div>
+  <p id="colWarn" class="hidden">That text will be hard to read on those panels.</p>
+  <p id="colMsg" role="status"></p>
+</section>
 <div id="syncBar" class="progress hidden"><div></div><span></span></div>
 
 <main>
@@ -173,6 +183,8 @@
 
   <!-- collections -->
   <section id="view-library" class="view hidden">
+   <aside id="libSide" class="hidden" aria-label="The record you're on"></aside>
+   <div id="libMain">
     <div class="ctabs" id="libTabs">
       <button data-kind="collection" class="on">Collection</button><button data-kind="want">Wantlist</button><button data-kind="found">Found</button>
       <button id="goAttn">Needs attention <span id="attnN" class="attnn hidden"></span></button>
@@ -183,14 +195,16 @@
       <input id="libFilter" placeholder="🔍  Search artists, titles and labels">
       <select id="libSort">
         <option value="added">Recently added</option><option value="artist">Artist A–Z</option><option value="title">Title A–Z</option>
-        <option value="label">Label</option><option value="new">Year, newest</option><option value="old">Year, oldest</option>
+        <option value="label">Label</option><option value="new">Year, newest</option><option value="old">Year, oldest</option><option value="bpm">BPM, slowest</option><option value="price">Price, highest</option>
         <option value="shuffle">Shuffled</option></select>
       <button id="libShuffle" class="ghost" title="Shuffle">⤮</button>
+      <div id="libViewSeg" class="seg libseg"><button data-v="list" title="List" aria-label="List">☰</button><button data-v="covers" title="Covers" aria-label="Covers">▦</button></div>
       <label class="libsize" title="Cover size"><i></i><input type="range" id="libSize" min="80" max="340" step="10" aria-label="Cover size"><i class="big"></i></label>
     </div>
     <div id="libStyles" class="stylebar"></div>
     <div id="libCount" class="mono muted" style="font-size:12px;margin:2px 0 10px"></div>
-    <div id="library" class="tiles"></div>
+    <div id="library"></div>
+   </div>
   </section>
 
   <!-- tracks with a missing or doubtful BPM/key -->
@@ -456,5 +470,7 @@
 
 <script src="/static/app.js"></script>
 <script src="/static/decks.js"></script>
+<script src="/static/shelf.js"></script>
+<script src="/static/colors.js"></script>
 </body>
 </html>

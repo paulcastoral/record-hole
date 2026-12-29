@@ -170,6 +170,7 @@ $("#brandHome").onclick = e => { e.preventDefault(); if (state.uid) show("home")
 function show(view) {
   state.view = view;
   document.body.dataset.view = view;
+  if ($("#libSide").contains($("#pMain")) && view !== "library") undockPlayer();
   if (view !== "search" && view !== "setup") navPush({ view });
   $$(".view").forEach(v => v.classList.toggle("hidden", v.id !== `view-${view}`));
   $$("nav button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
@@ -734,7 +735,7 @@ function cardHTML(r, opts = {}) {
 }
 
 // ---------------------------------------------------------------- collections (collection / wantlist / found)
-const lib = { kind: "collection", all: { collection: [], want: [], found: [] }, styles: new Set(), seed: Math.random() };
+const lib = { shown: [], kind: "collection", all: { collection: [], want: [], found: [] }, styles: new Set(), seed: Math.random() };
 
 async function loadLibrary() {
   const [c, w, f] = await Promise.all([
@@ -742,12 +743,13 @@ async function loadLibrary() {
     api(`/api/users/${state.uid}/found`)]);
   lib.all = { collection: c, want: w, found: f };
   state.lib = [...c, ...w, ...f];
+  if (player.rec) { const x = state.lib.find(r => r.id === player.rec.id); if (x) { player.rec.tracklist = x.tracklist || player.rec.tracklist; } }      // BPMs found since
   $$("#libTabs [data-kind]").forEach(b => {
     const n = lib.all[b.dataset.kind].length;
     b.textContent = `${{ collection: "Collection", want: "Wantlist", found: "Found" }[b.dataset.kind]} · ${n}`;
     b.classList.toggle("on", b.dataset.kind === lib.kind);
   });
-  renderLibrary();
+  renderSide(); renderLibrary();
 }
 
 function topN(list, fn, n = 3) {
@@ -761,27 +763,33 @@ function renderLibrary() {
   const styles = topN(all, r => r.styles, 14);
   const labels = topN(all, r => r.label);
   const decade = topN(all, r => r.year ? `${Math.floor(r.year / 10) * 10}s` : null, 1)[0];
-  $("#libSummary").textContent = all.length ? [`${all.length} record${all.length === 1 ? "" : "s"}`,
-    styles.length ? `mostly ${styles.slice(0, 3).map(x => x[0]).join(", ")}` : "",
-    labels.length ? `top labels ${labels.map(x => x[0]).join(", ")}` : "",
-    decade ? `most from the ${decade[0]}` : ""].filter(Boolean).join(" · ") : "";
-  $("#libStyles").innerHTML = styles.map(([n, c]) => `<button class="${lib.styles.has(n) ? "on" : ""}" data-s="${esc(n)}">${esc(n)} · ${c}</button>`).join("");
+  const v = lib.kind === "collection" && state.baseInfo?.value;
+  $("#libSummary").innerHTML = !all.length ? "" : v ? `Worth about <b>${esc(v.median)}</b>, somewhere between ${esc(v.minimum)} and ${esc(v.maximum)}`
+    : esc([styles.length ? `Mostly ${styles.slice(0, 3).map(x => x[0]).join(", ")}` : "", labels.length ? `top labels ${labels.map(x => x[0]).join(", ")}` : "", decade ? `most from the ${decade[0]}` : ""].filter(Boolean).join(" · "));
+  const canGo = parseFloat(nowTrack()?.bpm); if (!canGo) shelf.goes = false;
+  $("#libStyles").innerHTML = (canGo ? `<button data-goes="1" class="${shelf.goes ? "on" : ""}" title="Close in tempo, and a key that fits">Goes with this</button>` : "") + styles.map(([n, c]) => `<button class="${lib.styles.has(n) ? "on" : ""}" data-s="${esc(n)}">${esc(n)} · ${c}</button>`).join("");
   const f = $("#libFilter").value.toLowerCase();
   let list = all.filter(r => (!f || [r.artist, r.title, r.label, r.catno].join(" ").toLowerCase().includes(f)) &&
-    (!lib.styles.size || (r.styles || []).some(x => lib.styles.has(x))));
+    (!lib.styles.size || (r.styles || []).some(x => lib.styles.has(x))) && (!shelf.goes || goesWith(r)));
   const sort = $("#libSort").value;
   const str = k => (a, b) => String(a[k] || "").localeCompare(String(b[k] || ""));
   const hash = id => Math.sin(id * 9301 + lib.seed * 49297) % 1;
   const sorts = { added: (a, b) => String(b.added || b.found_at || "").localeCompare(String(a.added || a.found_at || "")),
     artist: str("artist"), title: str("title"), label: str("label"), new: (a, b) => (b.year || 0) - (a.year || 0),
-    old: (a, b) => (a.year || 9999) - (b.year || 9999), shuffle: (a, b) => hash(a.id) - hash(b.id) };
+    old: (a, b) => (a.year || 9999) - (b.year || 9999), shuffle: (a, b) => hash(a.id) - hash(b.id),
+    bpm: (a, b) => (loBpm(a) || 999) - (loBpm(b) || 999), price: (a, b) => (b.lowest_price || 0) - (a.lowest_price || 0) };
   list = list.slice().sort(sorts[sort]);
   $("#libCount").textContent = `${list.length} shown`;
-  $("#library").innerHTML = list.map(r => `<div class="tile" data-id="${r.id}">
+  lib.shown = list;
+  const rows = shelf.view === "list";
+  $("#library").className = rows ? "lrows" : "tiles"; $(".libsize").classList.toggle("hidden", rows);
+  $$("#libViewSeg button").forEach(b => b.classList.toggle("on", b.dataset.v === shelf.view));
+  $("#library").innerHTML = !list.length ? `<p class="empty">${lib.kind === "found" && !all.length ? "Nothing found yet. ♡ a pressing while digging and it lands here." : shelf.goes ? "Nothing here goes with it yet. Records need a BPM to show up." : all.length ? "Nothing matches that." : "Nothing here."}</p>`
+    : rows ? listHead + list.map(rowHTML).join("") : list.map(r => `<div class="tile" data-id="${r.id}">
       <div class="cv ${r.cover || r.thumb ? "" : "ini"}" style="background-image:url('${esc(r.cover || r.thumb || "")}')">${r.cover || r.thumb ? "" : esc(initials(r.label || r.artist))}
         ${lib.kind === "found" ? `<span class="st ${r.status}">${r.status === "bought" ? "✓ BOUGHT" : r.status === "heard" ? "♪ HEARD" : "♥ WANTED"}</span>` : ""}</div>
-      <b>${esc(r.title)}</b><span>${esc(r.artist)}</span><small>${[r.year, r.label].filter(Boolean).map(esc).join(" · ")}</small></div>`).join("")
-    || `<p class="empty">${lib.kind === "found" ? "Nothing found yet. ♡ a pressing while digging and it lands here." : "Nothing here."}</p>`;
+      <b>${esc(r.title)}</b><span>${esc(r.artist)}</span><small>${[r.year, r.label].filter(Boolean).map(esc).join(" · ")}</small></div>`).join("");
+  markRow();
 }
 $("#libFilter").oninput = renderLibrary;
 $("#libSort").onchange = renderLibrary;
@@ -791,9 +799,8 @@ $("#libSort").onchange = renderLibrary;
   size.oninput = () => { set(size.value); store.set("libTile", Number(size.value)); };
 }
 $("#libShuffle").onclick = () => { lib.seed = Math.random(); $("#libSort").value = "shuffle"; renderLibrary(); };
-$("#libStyles").onclick = e => { const b = e.target.closest("button"); if (!b) return; const n = b.dataset.s; lib.styles.has(n) ? lib.styles.delete(n) : lib.styles.add(n); renderLibrary(); };
+$("#libStyles").onclick = e => { const b = e.target.closest("button"); if (!b) return; if (b.dataset.goes) { shelf.goes = !shelf.goes; return renderLibrary(); } const n = b.dataset.s; lib.styles.has(n) ? lib.styles.delete(n) : lib.styles.add(n); renderLibrary(); };
 $$("#libTabs [data-kind]").forEach(b => b.onclick = () => { lib.kind = b.dataset.kind; lib.styles.clear(); $$("#libTabs [data-kind]").forEach(x => x.classList.toggle("on", x === b)); renderLibrary(); });
-$("#library").onclick = e => { const t = e.target.closest(".tile"); if (t) openRecord(lib.all[lib.kind].find(r => r.id === Number(t.dataset.id)), lib.kind); };
 
 // ---------------------------------------------------------------- record sheet (any record, from anywhere)
 let rec = null;
@@ -811,7 +818,7 @@ function undockPlayer() {
   document.body.classList.remove("docked");
 }
 function dockPlayer() {
-  const slot = $("#recBody .pslot");
+  const slot = !$("#recModal").classList.contains("hidden") ? $("#recBody .pslot") : sideOn() ? $("#libSide .pslot") : null;      // in the pop-up, else beside the collection
   if (!slot || $("#player").classList.contains("hidden")) return undockPlayer();
   slot.appendChild($("#pMain"));
   document.body.classList.add("docked");
@@ -830,7 +837,7 @@ function renderRecord() {
   $("#recClose").onclick = closeRecord;
   dockPlayer();
 }
-function closeRecord() { undockPlayer(); $("#recModal").classList.add("hidden"); }
+function closeRecord() { undockPlayer(); $("#recModal").classList.add("hidden"); dockPlayer(); }
 $("#recModal").onclick = async e => {
   if (e.target.id === "recModal") return closeRecord();
   const b = e.target.closest("[data-act]"); if (!b || !rec) return;
@@ -1347,7 +1354,9 @@ const audio = () => $("#pAudio");
 
 async function renderPlayer() {
   const r = player.rec; let q = player.queue[player.i];
-  if (!$("#recModal").classList.contains("hidden") && !document.body.classList.contains("docked")) { $("#player").classList.remove("hidden"); dockPlayer(); }
+  $("#player").classList.remove("hidden"); if (!document.body.classList.contains("docked")) dockPlayer();
+  if (q?.pos) player.track = q.pos;
+  document.dispatchEvent(new Event("rh:player"));
   if (q && !q.id && !q.url && !q.failed) {
     $("#player").classList.remove("hidden");
     $("#pTitle").textContent = `${q.artist || r.artist} — ${q.track || q.title}`; $("#pTrack").textContent = "Finding the full track…";
@@ -1719,7 +1728,7 @@ $("#pTitle").onclick = openPlayingRecord;
 
 $("#pClose").onclick = () => { $("#pVidTab").classList.add("hidden");
   undockPlayer();
-  $("#player").classList.add("hidden"); player.records = []; player.setMode = null; player.resume = null; player.upnext = []; renderNowLine();
+  $("#player").classList.add("hidden"); player.records = []; player.setMode = null; player.resume = null; player.upnext = []; renderNowLine(); if (state.view === "library") { renderSide(); renderLibrary(); }
   if (state.view === "sets" && state.set) renderSet();
   audio().pause(); if (yt?.stopVideo) yt.stopVideo();
 };
@@ -2608,6 +2617,7 @@ $("#artImg").addEventListener("touchend", e => { if (artX == null) return; const
 const THEMES = [
   { id: "space", name: "Space Age", year: "1971", sw: ["#EC8A1E", "#DCDCD8", "#1E1E1D", "#FF9B2F", "#9FE6C4"] },
   { id: "night", name: "Space Age Night", year: "1971", sw: ["#4A2D1A", "#3B3C3F", "#2C3346", "#FF9B2F", "#74E8AD"] },
+  { id: "flat" },      // your own colors: see colors.js
 ];
 function applyTheme(id) { if (!THEMES.some(t => t.id === id)) id = "space"; document.documentElement.dataset.theme = id; store.set("theme", id); }
 applyTheme(store.get("theme", "space"));
@@ -2618,10 +2628,7 @@ function renderSettings() {
   const u = state.users.find(x => x.id === state.uid) || {};
   const kn = store.get("keyNote", "camelot");
   $("#settingsBody").innerHTML = `
-  <section><h3>Look</h3><p>Color profiles from classic drum machines. Saved on this device.</p>
-    <div class="themes">${THEMES.map(t => `<div class="theme ${store.get("theme", "space") === t.id ? "on" : ""}" data-theme-id="${t.id}">
-      <div class="sw">${t.sw.map(c => `<i style="background:${c}"></i>`).join("")}</div>
-      <div class="nm"><b>${esc(t.name)}</b><small>${t.year}</small></div></div>`).join("")}</div></section>
+  <section><h3>Look</h3><p>Pick a set of colors, make your own, or take them from a record. Saved on this device.</p><button class="ghost" id="setColors">Open Colors</button></section>
   <section class="keynote-s"><h3>Key notation</h3><p>How keys are shown everywhere. They're always stored the same way, so switching is safe.</p>
     <div class="seg keynote" id="keySeg">
       <button data-k="camelot" class="${kn === "camelot" ? "on" : ""}">Camelot · 8A</button>
@@ -2736,8 +2743,7 @@ async function saveSlsk() {
   $("#skUrl").value = state.slsk.url;
 }
 $("#settingsBody").onclick = async e => {
-  const th = e.target.closest("[data-theme-id]");
-  if (th) { applyTheme(th.dataset.themeId); return renderSettings(); }
+  if (e.target.id === "setColors") { scrollTo(0, 0); return colOpen(true); }
   const lb = e.target.closest("#listenSeg button");
   if (lb) { store.set("listen", lb.dataset.l); return renderSettings(); }
   const kb = e.target.closest("#keySeg button");

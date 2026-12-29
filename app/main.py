@@ -1651,6 +1651,35 @@ def digital_keys(uid: int):
 
 
 # ---------------------------------------------------------------- release + previews
+@app.get("/api/release/{rid}/colors")
+def cover_colors(rid: int):
+    """The main colors on a record's cover, most common first: [{c: '#rrggbb', n: share}]."""
+    import io
+    from urllib.parse import urlparse
+
+    from PIL import Image
+    hit = db.cache_get(f"colors:{rid}")
+    if hit:
+        return hit
+    c = card(rid)
+    url = c.get("thumb") or c.get("cover") or ""
+    at = urlparse(url)
+    if at.scheme != "https" or not (at.hostname or "").endswith(".discogs.com"):       # only ever Discogs' own images
+        raise HTTPException(404, "There's no cover to take colors from.")
+    try:
+        r = httpx.get(url, timeout=12, headers={"User-Agent": "RecordHole/1.0"})
+        r.raise_for_status()
+        im = Image.open(io.BytesIO(r.content)).convert("RGB")
+    except Exception as e:
+        raise HTTPException(502, "Couldn't load the cover from Discogs. Try again in a minute.") from e
+    im.thumbnail((120, 120))
+    q = im.quantize(8, method=Image.Quantize.MEDIANCUT)
+    p, total = q.getpalette(), im.width * im.height
+    out = {"colors": [{"c": "#%02x%02x%02x" % tuple(p[i * 3:i * 3 + 3]), "n": round(n / total, 3)} for n, i in sorted(q.getcolors(), reverse=True)]}
+    db.cache_put(f"colors:{rid}", out)
+    return out
+
+
 @app.get("/api/users/{uid}/release/{rid}")
 def release(uid: int, rid: int):
     u = user_or_404(uid)
@@ -1954,7 +1983,7 @@ def index():
     picks up a new build right away instead of running a cached copy."""
     from fastapi.responses import HTMLResponse
     html = open(os.path.join(STATIC, "index.html"), encoding="utf-8").read()
-    for f in ("style.css", "app.js", "decks.js"):
+    for f in ("style.css", "app.js", "decks.js", "shelf.js", "colors.js"):
         v = int(os.path.getmtime(os.path.join(STATIC, f)))
         html = html.replace(f'"/static/{f}"', f'"/static/{f}?v={v}"')
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
