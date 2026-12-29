@@ -99,6 +99,8 @@ def test_nudge_moves_but_never_cuts():
     box = lambda i: i.convert("L").point(lambda p: 255 - p).getbbox()
     a, b = box(im), box(labels.nudge(im, -0.1, 0.05))
     assert (b[0] - a[0], b[1] - a[1]) == (-20, 10) and b[2] - b[0] == a[2] - a[0]
+    ink = lambda i: sum(bin(b).count("1") for b in bytes.fromhex(re.search(rb"\^GFA,\d+,\d+,\d+,([0-9A-F]+)", labels.zpl(i))[1].decode()))
+    assert ink(labels.nudge(im, -0.1, 0.05)) == ink(im), "the strip it moved away from stays blank on paper"
     far = box(labels.nudge(im, -0.5, 0.5))
     assert far[0] == 0 and far[3] == im.height and far[2] - far[0] == a[2] - a[0]
     uid = db.x("INSERT INTO users(name, username, token) VALUES('N', 'n', 'x')")
