@@ -1697,6 +1697,7 @@ $("#pVolIco").onclick = () => { player.vol = player.vol ? 0 : volFixed ? 100 : (
 $("#pVol").addEventListener("change", () => player.vol && store.set("volPrev", player.vol));
 applyVol();
 
+const srcSays = s => ({ recco: "ReccoBeats has", notes: "Discogs says" })[s] || "Heard";
 // One tap on the BPM readout: analyze this track's audio and fill in BPM + key. "edit" opens the full BPM & KEY dialog.
 $("#pBpmBox").onclick = async e => {
   if (e.target.closest("#pBpmEdit")) { e.stopPropagation(); return $("#pBpmEdit").onclick(); }
@@ -1710,7 +1711,7 @@ $("#pBpmBox").onclick = async e => {
     const d = await api(`/api/meta/${r.id}?pos=${encodeURIComponent(q.pos)}`);
     const tt = (r.tracklist || []).find(x => x.position === q.pos);
     if (tt) { tt.bpm = d.bpm; tt.key = d.key; }
-    $("#pNote").textContent = `${out.analysis.source === "recco" ? "ReccoBeats has" : "Heard"} ${out.analysis.bpm} BPM · ${fmtKey(out.analysis.key) || "?"}. Not right? Tap edit.`;
+    $("#pNote").textContent = `${srcSays(out.analysis.source)} ${out.analysis.bpm} BPM · ${fmtKey(out.analysis.key) || "?"}. Not right? Tap edit.`;
     mdlg.rid = r.id; metaChanged();
   } catch (err) { $("#pNote").textContent = "Couldn't analyze this one: " + err.message; }
   $("#pBpmBox").classList.remove("busy"); updatePitchUI();
@@ -2246,7 +2247,7 @@ document.addEventListener("click", async e => {
 const CAM_NAMES = { "1A": "A♭ minor", "2A": "E♭ minor", "3A": "B♭ minor", "4A": "F minor", "5A": "C minor", "6A": "G minor", "7A": "D minor",
   "8A": "A minor", "9A": "E minor", "10A": "B minor", "11A": "F♯ minor", "12A": "D♭ minor", "1B": "B major", "2B": "F♯ major", "3B": "D♭ major",
   "4B": "A♭ major", "5B": "E♭ major", "6B": "B♭ major", "7B": "F major", "8B": "C major", "9B": "G major", "10B": "D major", "11B": "A major", "12B": "E major" };
-const SRC_LABEL = { manual: "entered by hand", deck: "measured on the turntable", recco: "looked up on ReccoBeats", apple: "analyzed from the Apple preview", youtube: "analyzed from the YouTube video on Discogs", youtube_search: "analyzed from a YouTube search result" };
+const SRC_LABEL = { manual: "entered by hand", deck: "measured on the turntable", recco: "looked up on ReccoBeats", notes: "written on the Discogs page", apple: "analyzed from the Apple preview", youtube: "analyzed from the YouTube video on Discogs", youtube_search: "analyzed from a YouTube search result" };
 const mdlg = { rid: null, pos: null, data: null, key: null };
 async function openMeta(rid, pos) {
   Object.assign(mdlg, { rid, pos, data: null });
@@ -2264,7 +2265,7 @@ function renderMeta(note = "") {
   $("#mdBody").innerHTML = `
     <h3>${esc(tr.position)}&nbsp; ${esc(tr.title || "")}</h3>
     <div class="muted">${esc(tr.artist || "")} · ${esc(tr.record || "")}</div>
-    <p class="mdstatus">${status}${d.src_title ? `<br><span class="hint">${d.bpm_src === "recco" || d.key_src === "recco" ? "Matched" : "Heard"}: ${d.src_url ? `<a href="${esc(d.src_url)}" target="_blank">${esc(d.src_title)}</a>` : esc(d.src_title)}</span>` : ""}</p>
+    <p class="mdstatus">${status}${d.src_title ? `<br><span class="hint">${d.bpm_src === "notes" ? "BPM" : d.bpm_src === "recco" || d.key_src === "recco" ? "Matched" : "Heard"}: ${d.src_url ? `<a href="${esc(d.src_url)}" target="_blank">${esc(d.src_title)}</a>` : esc(d.src_title)}</span>` : ""}</p>
     <div class="row" style="gap:8px">
       <input id="mdBpm" placeholder="Tempo (BPM)" value="${esc(d.bpm || "")}" inputmode="decimal">
       <button class="ghost sm" data-x="0.5" title="Half time">½×</button><button class="ghost sm" data-x="2" title="Double time">2×</button>
@@ -2274,7 +2275,7 @@ function renderMeta(note = "") {
     <div class="hint" style="margin:0 0 4px">Minor${store.get("keyNote", "camelot") === "camelot" ? " (A)" : ""}</div><div class="camgrid" id="mdGrid">${grid("A")}</div>
     <div class="hint" style="margin:8px 0 4px">Major${store.get("keyNote", "camelot") === "camelot" ? " (B)" : ""}</div><div class="camgrid">${grid("B")}</div>
     <div class="row mdan">
-      <button id="mdAnalyze" class="ghost">⚡ ${d.bpm && !d.key ? "Find the key" : d.bpm_src === "recco" ? "Second opinion from the audio" : "Find BPM &amp; key"}</button>
+      <button id="mdAnalyze" class="ghost">⚡ ${d.bpm && !d.key ? "Find the key" : ["recco", "notes"].includes(d.bpm_src) ? "Second opinion from the audio" : "Find BPM &amp; key"}</button>
       <label class="check"><input type="checkbox" id="mdYT" ${store.get("allowYT", true) ? "checked" : ""}> Use YouTube if nothing else has it</label>
     </div>
     <div id="mdBar" class="progress hidden"><div></div><span></span></div>
@@ -2308,7 +2309,7 @@ $("#metaModal").onclick = async e => {
       mdlg.data = await api(`/api/meta/${mdlg.rid}?pos=${encodeURIComponent(mdlg.pos)}`); mdlg.key = mdlg.data.key;
       const kept = (mdlg.data.bpm_ok && mdlg.data.bpm != a.bpm) || (mdlg.data.key_ok && mdlg.data.key !== a.key);
       if (out.key_only) renderMeta(`Found ${fmtKey(a.key)} (${a.key_name || ""}). The BPM is as you left it. Check the key by ear, then ✓ Looks right.`);
-      else renderMeta(`${a.source === "recco" ? "ReccoBeats has" : "Heard"} ${a.bpm} BPM · ${fmtKey(a.key) || "?"} (${a.key_name || ""})${a.source === "recco" ? "" : `, confidence ${Math.round(a.bpm_conf * 100)}% / ${Math.round(a.key_conf * 100)}%`}.` +
+      else renderMeta(`${srcSays(a.source)} ${a.bpm} BPM · ${a.key ? `${fmtKey(a.key)} (${a.key_name || ""})` : "no key found"}${a.source === "recco" || a.source === "notes" ? "" : `, confidence ${Math.round(a.bpm_conf * 100)}% / ${Math.round(a.key_conf * 100)}%`}.` +
         (kept ? " A confirmed value was kept; type over it to change." : " Check it by ear, then ✓ Looks right."));
       metaChanged();
     } catch (err) { e.target.disabled = false; }
@@ -2365,7 +2366,7 @@ function renderAttention() {
   const d = attn.d; if (!d) return;
   $("#attnSum").textContent = `${d.with_bpm.toLocaleString()} of ${d.tracks.toLocaleString()} tracks have a BPM. ${d.confirmed.toLocaleString()} confirmed.`;
   $$("#attnTabs button").forEach(b => { b.classList.toggle("on", b.dataset.t === attn.tab); b.innerHTML = `${{ check: "Check BPM", no_bpm: "No BPM", no_key: "No key" }[b.dataset.t]} <span class="attnn">${attnCount(b.dataset.t)}</span>`; });
-  $("#attnHint").textContent = ATTN_HINT[attn.tab]; $("#attnKeys").classList.toggle("hidden", attn.tab !== "no_key" || !(d.no_key.length || attn.scan));
+  $("#attnHint").textContent = ATTN_HINT[attn.tab]; $("#attnNotes").classList.toggle("hidden", attn.tab !== "no_bpm"); $("#attnKeys").classList.toggle("hidden", attn.tab !== "no_key" || !(d.no_key.length || attn.scan));
   const words = attn.q.toLowerCase().split(/\s+/).filter(Boolean), hit = (...v) => { const s = v.join(" ").toLowerCase(); return words.every(w => s.includes(w)); };
   const play = t => `<button class="ghost sm attnplay" data-a="play" data-r="${t.release_id}" data-p="${esc(t.position)}" aria-label="Play ${esc(t.title)}">▶</button>`;
   const none = `<p class="empty">${words.length ? "Nothing here matches that search." : attn.tab === "check" ? "No BPMs look wrong." : "Nothing missing here."}</p>`;
@@ -2404,6 +2405,16 @@ $("#attnKeys").onclick = async () => {
   } catch (e) { say("⚠ " + e.message); }
   attn.scan = false; b.disabled = false; b.textContent = "⚡ Find all missing keys";
   if (state.view === "attention" && uid === state.uid) loadAttention();
+};
+$("#attnNotes").onclick = async () => {
+  const b = $("#attnNotes"), uid = state.uid; b.disabled = true; $("#attnMsg").textContent = "Reading the Discogs pages…";
+  try {
+    const r = await api(`/api/users/${uid}/discogs-bpms`, { method: "POST" }), n = (x, w) => `${x.toLocaleString()} ${w}${x === 1 ? "" : "s"}`;
+    const m = !r.tracks ? `None of your ${n(r.records, "record")} have a BPM on Discogs that clearly belongs to a track.${r.mention ? ` ${r.mention} mention BPM, but not which track.` : ""}`
+      : `Discogs has a BPM for ${n(r.tracks, "track")}. Filled in ${r.filled} you were missing.${r.agree + r.differ ? ` Of the ones you already had, ${r.agree} match${r.differ ? ` and ${r.differ} don't` : ""}.` : ""}${r.differ ? " Any you haven't confirmed are under Check BPM." : ""}`;
+    if (uid === state.uid && state.view === "attention") { await loadAttention(); $("#attnMsg").textContent = m + (r.not_loaded ? ` ${n(r.not_loaded, "record")} haven't loaded their details yet.` : ""); }
+  } catch (e) { $("#attnMsg").textContent = "⚠ " + e.message; }
+  b.disabled = false;
 };
 $("#attnQ").oninput = e => { attn.q = e.target.value; renderAttention(); };
 $("#attnList").onclick = async e => {
@@ -2675,7 +2686,7 @@ async function renderScan() {
     try {
       s = await api(`/api/users/${state.uid}/scan`);
       line = `${s.confirmed} confirmed · ${s.unconfirmed} from scans · ${s.left} tracks on ${s.left_records} records left to look for (out of ${s.tracks}).`;
-      if (s.checked) line += ` Within 1 BPM of your decks: ${[["ReccoBeats", "recco"], ["Apple", "apple"]].map(([n, k]) => [n, s.by_source[k]]).filter(([, v]) => v.checked).map(([n, v]) => `${n} ${v.close} of ${v.checked}`).join(", ")}.`;
+      if (s.checked) line += ` Within 1 BPM of your decks: ${[["ReccoBeats", "recco"], ["Apple", "apple"], ["Discogs", "notes"]].filter(([, k]) => s.by_source[k]).map(([n, k]) => [n, s.by_source[k]]).filter(([, v]) => v.checked).map(([n, v]) => `${n} ${v.close} of ${v.checked}`).join(", ")}.`;
       if (s.job) line = `${s.mine ? "" : "Someone else's scan is running. "}${(await api(`/api/jobs/${s.job}`)).message}. ${line}`;
       else if (scanLast) line = `${scanLast} ${line}`;
     } catch (e) { line = "⚠ " + e.message; }

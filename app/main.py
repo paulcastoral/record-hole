@@ -896,6 +896,53 @@ def undo_meta(log_id: int):
     return out
 
 
+def notes_bpms(rid):
+    """{position: BPM} people typed on this record's Discogs page, from the details already saved here."""
+    from . import notes_bpm
+    rel = db.cache_get(f"release:{rid}")
+    return notes_bpm.find(rel) if rel else {}
+
+
+def fill_from_notes(rid, only=None):
+    """Use Discogs' BPM for tracks that have none. Unconfirmed, like any other BPM a person here hasn't checked. Returns the positions filled."""
+    did = []
+    for pos, bpm in notes_bpms(rid).items():
+        cur = db.q1("SELECT bpm FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+        if (only is None or pos == only) and not (cur and cur["bpm"]):
+            set_meta(rid, pos, None, bpm=f"{bpm:g}", bpm_src="notes", bpm_ok=0, alt_bpm=None, src_title="Written on the Discogs page",
+                     src_url=f"https://www.discogs.com/release/{rid}")
+            did.append(pos)
+    return did
+
+
+@app.post("/api/users/{uid}/discogs-bpms")
+def discogs_bpms(uid: int):
+    """Check every record in the collection for BPMs written on Discogs. Nothing is downloaded."""
+    from . import notes_bpm
+    user_or_404(uid)
+    out = {"records": 0, "mention": 0, "tracks": 0, "filled": 0, "agree": 0, "differ": 0, "not_loaded": 0}
+    for r in db.q("SELECT DISTINCT release_id FROM items WHERE user_id=? AND kind='collection'", (uid,)):
+        rid = r["release_id"]
+        rel = db.cache_get(f"release:{rid}")
+        out["records"] += 1
+        if not rel:
+            out["not_loaded"] += 1
+            continue
+        out["mention"] += notes_bpm.mentions(rel)
+        got = notes_bpm.find(rel)
+        out["tracks"] += len(got)
+        did = fill_from_notes(rid)
+        out["filled"] += len(did)
+        for pos, bpm in got.items():
+            cur = db.q1("SELECT bpm FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+            if pos not in did and cur and cur["bpm"]:
+                try:
+                    out["agree" if abs(float(cur["bpm"]) / bpm - 1) <= 0.02 else "differ"] += 1
+                except ValueError:
+                    pass
+    return out
+
+
 class AnalyzeReq(BaseModel):
     allow_youtube: bool = True
     overwrite: bool = False      # replace values a person confirmed
@@ -909,10 +956,17 @@ def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: Non
     if not t:
         raise ValueError("No tracklist for this record yet. Open it once so its details load.")
     artist = t.get("artist") or c.get("artist") or ""
+    noted = fill_from_notes(rid, only=pos)          # somebody wrote it on Discogs: that leaves just the key
     cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
+    from_notes = lambda k=None: {"bpm": float(cur["bpm"]), "source": "notes", "key": None, "key_name": None, "key_conf": None, **(k or {})}
     key_only = bool(cur and cur["bpm"] and not cur["mkey"] and not overwrite)      # it has a BPM: leave that be and go find the key
     look = lambda **k: analyze.analyze_track(artist, t["title"], t.get("video"), allow_youtube, progress, length=t.get("duration"), **k)
-    res = look(listen=bool(by_hand and cur and cur["bpm_src"] == "recco" and not key_only), need_key=key_only)
+    try:
+        res = look(listen=bool(by_hand and cur and cur["bpm_src"] in ("recco", "notes") and not key_only), need_key=key_only)
+    except Exception:
+        if not noted:
+            raise
+        return {"analysis": from_notes(), "meta": meta_public(cur), "key_only": False}
     keyed = res
     if not res.get("key") and not (cur and cur["mkey"]):       # looked up with a BPM but no key: listen for that
         try:
@@ -920,6 +974,8 @@ def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: Non
         except Exception:                                      # the BPM is still worth having
             pass
     if key_only and not keyed.get("key"):
+        if noted:
+            return {"analysis": from_notes(), "meta": meta_public(cur), "key_only": False}
         raise ValueError("Couldn't work out the key.")
     keep = keep or key_only
     cur = db.q1("SELECT * FROM track_meta WHERE release_id=? AND position=?", (rid, pos))
@@ -930,7 +986,11 @@ def _analyze_one(uid, rid, pos, allow_youtube, overwrite, progress=lambda m: Non
                     alt_bpm=f'{res["alt_bpm"]:g}' if res["alt_bpm"] else None)
     if keyed.get("key") and (overwrite or not has("mkey", "key_ok")):
         vals.update(mkey=keyed["key"], key_src=keyed["source"], key_ok=0, key_name=keyed["key_name"])
+    if key_only and cur["bpm_src"] == "notes":
+        vals.pop("src_title"), vals.pop("src_url")            # keep pointing at the Discogs page the BPM came from
     meta = set_meta(rid, pos, None, **vals)
+    if noted:
+        return {"analysis": from_notes({k: keyed.get(k) for k in ("key", "key_name", "key_conf")}), "meta": meta, "key_only": False}
     return {"analysis": {**res, "key": keyed.get("key"), "key_name": keyed.get("key_name"), "key_conf": keyed.get("key_conf")}, "meta": meta, "key_only": key_only}
 
 
@@ -968,7 +1028,7 @@ def scan_todo(uid, keys=False):
 def scan_status(uid: int):
     user_or_404(uid)
     ts = [t for t in tracks(uid, "collection", "", 10 ** 9)["tracks"] if t["position"]]
-    checked = {"recco": [], "apple": []}      # scanned BPMs you've since played on the turntable: were they right?
+    checked = {"recco": [], "apple": [], "notes": []}      # scanned BPMs you've since played on the turntable: were they right?
     for h in db.q("SELECT before, after FROM meta_log WHERE undone=0 AND after LIKE '%\"bpm_src\": \"deck\"%'"):
         a, b = json.loads(h["before"]), json.loads(h["after"])
         if a.get("bpm_src") in checked and a.get("bpm") and b.get("bpm"):
@@ -1008,6 +1068,9 @@ def start_scan(uid: int, body: ScanReq):
     def work(progress):
         if body.retry:
             db.x("DELETE FROM scan_miss WHERE release_id IN (SELECT release_id FROM items WHERE user_id=? AND kind='collection')", (uid,))
+        if not body.keys and not body.records:
+            for r in db.q("SELECT DISTINCT release_id FROM items WHERE user_id=? AND kind='collection'", (uid,)):
+                fill_from_notes(r["release_id"])             # free, so it goes first
         flat = [(rid, *t) for rid, ts in scan_todo(uid, body.keys)[:body.records] for t in ts]
         out = {"looked": 0, "found": 0, "recco": 0, "apple": 0, "missing": 0, "failed": 0, "stopped": None, "recco_off": False}
         last = {"recco": 0.0, "apple": 0.0}
@@ -1827,7 +1890,13 @@ def needs_attention(uid: int):
     """Tracks in the collection with no BPM or key, or a scanned BPM that looks wrong."""
     from . import attention
     user_or_404(uid)
-    return attention.find(tracks(uid, "collection", "", 10 ** 9)["tracks"])
+    ts, notes = tracks(uid, "collection", "", 10 ** 9)["tracks"], {}
+    for t in ts:
+        rid = t["release_id"]
+        if rid not in notes:
+            notes[rid] = notes_bpms(rid)
+        t["discogs_bpm"] = notes[rid].get(t["position"])
+    return attention.find(ts)
 
 
 @app.get("/api/users/{uid}/sets")

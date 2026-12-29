@@ -97,7 +97,8 @@ def find(tracks):
             others = [number(o["bpm"]) for o in ts if o is not t and number(o["bpm"])]
             twins = [o for o in same.get((_plain(t["artist"]), _plain(t["title"])), []) if o["release_id"] != rid]
             twins.sort(key=lambda o: not o["bpm_ok"])       # a confirmed copy speaks first
-            d = doubt(bpm, others, t.get("styles"), [number(o["bpm"]) for o in twins], t.get("alt_bpm"))
+            said = number(t.get("discogs_bpm"))
+            d = (f"The Discogs page says {tidy(said)}", tidy(said)) if said and not _near(bpm, said, 0.02) else doubt(bpm, others, t.get("styles"), [number(o["bpm"]) for o in twins], t.get("alt_bpm"))
             if d:
                 check.append({**{k: t.get(k) for k in keep}, "why": d[0], "suggest": d[1]})
         head = {k: ts[0].get(k) for k in ("release_id", "record", "record_artist", "label", "catno", "year", "thumb")}
