@@ -2427,7 +2427,7 @@ async function openLabel(r) {
   $("#labSize").innerHTML = LAB_SIZES.map(([w, h], i) => `<option value="${i}">${w} × ${h} in${w === 3.5 ? " (Dymo 99012)" : ""}</option>`).join("") + `<option value="custom">Another size…</option>`;
   $("#labSize").value = known < 0 ? "custom" : known; $("#labCustom").classList.toggle("hidden", known >= 0);
   $("#labW").value = c.w; $("#labH").value = c.h; $("#labQr").checked = c.qr; $("#labSide").checked = c.sideways; $("#labPrinter").value = c.printer;
-  labDraw();
+  lab.setup = lab.typing = false; lab.macs = []; labWhere(); labDraw(); labMacs();
 }
 const labQuery = () => new URLSearchParams({ w: lab.cfg.w, h: lab.cfg.h, qr: lab.cfg.qr, sideways: lab.cfg.sideways, keys: store.get("keyNote", "camelot") });
 async function labDraw() {
@@ -2436,7 +2436,7 @@ async function labDraw() {
   const un = ts.filter(t => (t.bpm && t.bpm_ok === false) || (t.key && t.key_ok === false)).length;
   $("#labMissing").textContent = [miss ? `${miss} of ${ts.length} tracks need a BPM or key.` : "Every track has a BPM and key.", un ? `${un} not confirmed yet.` : ""].filter(Boolean).join(" ");
   $("#labFind").classList.toggle("hidden", !miss);
-  $("#labPrint").disabled = !lab.cfg.printer;
+  labReady();
   try {
     const res = await fetch(`/api/users/${state.uid}/release/${r.id}/label.png?${labQuery()}`);
     if (!res.ok) { const d = (await res.json().catch(() => ({}))).detail; throw new Error(typeof d === "string" ? d : "That size won't work. Use 1 to 8 inches."); }
@@ -2451,12 +2451,56 @@ $("#labelModal").onchange = async e => {
   $("#labCustom").classList.toggle("hidden", v !== "custom");
   const [w, h] = v === "custom" ? [Number($("#labW").value), Number($("#labH").value)] : LAB_SIZES[v];
   $("#labW").value = w; $("#labH").value = h;
-  Object.assign(lab.cfg, { w, h, qr: $("#labQr").checked, sideways: $("#labSide").checked, printer: $("#labPrinter").value.trim() });
+  Object.assign(lab.cfg, { w, h, qr: $("#labQr").checked, sideways: $("#labSide").checked, printer: labAt() });
   $("#labMsg").textContent = "";
   labDraw();
   await api(`/api/users/${state.uid}/label-cfg`, { method: "PUT", body: lab.cfg }).catch(() => {});
 };
-$("#labPrinter").oninput = e => { $("#labPrint").disabled = !e.target.value.trim(); };
+// Which printer: one on a Mac that's running the print script, or an address typed in.
+const labAt = () => $("#labPrinter").value.trim();
+function labReady() { $("#labPrint").disabled = $("#labLine").disabled = !labAt() || lab.setup; }
+function labWhere() {
+  const at = labAt(), macs = lab.macs.slice(), sel = $("#labWhere");
+  if (at.startsWith("mac:") && !macs.some(m => m.id === at)) macs.push({ id: at, name: at.slice(4), on: false });
+  sel.innerHTML = (at || lab.setup || lab.typing ? "" : `<option value="">Choose…</option>`)
+    + macs.map(m => `<option value="${esc(m.id)}">${esc(m.name)}${m.on ? "" : " (not connected)"}</option>`).join("")
+    + `<option value="+addr">Network or server printer…</option><option value="+mac">Set up a printer on a Mac…</option>`;
+  sel.value = lab.setup ? "+mac" : at.startsWith("mac:") ? at : at || lab.typing ? "+addr" : "";
+  $("#labMac").classList.toggle("hidden", !lab.setup);
+  $("#labAddr").classList.toggle("hidden", sel.value !== "+addr");
+  $("#labCmd").textContent = `curl -fsS ${location.origin}/api/printer/setup | bash`;
+  labReady();
+}
+async function labMacs() {          // keeps the list fresh while the pop-up is open, and picks a Mac as soon as it's set up
+  clearTimeout(lab.timer);
+  if ($("#labelModal").classList.contains("hidden")) return;
+  const old = lab.macs;
+  try { lab.macs = await api("/api/printers"); } catch { }
+  const fresh = lab.setup && lab.macs.find(m => m.on && !(old.find(o => o.id === m.id)?.on));
+  if (fresh) { lab.setup = false; $("#labPrinter").value = fresh.id; $("#labMsg").textContent = `✓ ${fresh.name} is connected.`; labSave(); }
+  if (JSON.stringify(old) !== JSON.stringify(lab.macs) || fresh) labWhere();
+  clearTimeout(lab.timer); lab.timer = setTimeout(labMacs, 3000);
+}
+function labSave() { lab.cfg.printer = labAt(); return api(`/api/users/${state.uid}/label-cfg`, { method: "PUT", body: lab.cfg }).catch(() => {}); }
+$("#labWhere").onchange = e => {
+  e.stopPropagation();
+  const v = e.target.value; lab.setup = v === "+mac"; lab.typing = v === "+addr"; $("#labMsg").textContent = "";
+  if (v === "+addr") $("#labPrinter").value = "";
+  else if (v !== "+mac") { $("#labPrinter").value = v; labSave(); }
+  labWhere(); if (lab.typing) $("#labPrinter").focus();
+};
+$("#labCopy").onclick = async e => {
+  try { await navigator.clipboard.writeText($("#labCmd").textContent); e.target.textContent = "Copied"; }
+  catch { const r = document.createRange(); r.selectNodeContents($("#labCmd")); const s = getSelection(); s.removeAllRanges(); s.addRange(r); e.target.textContent = document.execCommand("copy") ? "Copied" : "Selected. Press Cmd-C"; }
+  setTimeout(() => e.target.textContent = "Copy", 2500);
+};
+$("#labLine").onclick = async () => {
+  const b = $("#labLine"); b.disabled = true; $("#labMsg").textContent = "Lining up the labels…";
+  try { await api("/api/printer/line-up", { method: "POST", body: { ...lab.cfg, printer: labAt() } }); $("#labMsg").textContent = "✓ It should feed a few blank labels and stop at the edge of one."; }
+  catch (e) { $("#labMsg").textContent = "⚠ " + e.message; }
+  labReady();
+};
+$("#labPrinter").oninput = labReady;
 $("#labelModal").onclick = e => { if (e.target.id === "labelModal" || e.target.id === "labClose") $("#labelModal").classList.add("hidden"); };
 $("#labPdf").onclick = () => window.open(`/api/users/${state.uid}/release/${lab.r.id}/label.pdf?${labQuery()}`, "_blank");
 $("#labPrint").onclick = async () => {
@@ -2466,7 +2510,7 @@ $("#labPrint").onclick = async () => {
       copies: Math.min(20, Math.max(1, Number($("#labCopies").value) || 1)), keys: store.get("keyNote", "camelot") } });
     $("#labMsg").textContent = "✓ Sent to the printer.";
   } catch (e) { $("#labMsg").textContent = "⚠ " + e.message; }
-  b.disabled = false;
+  labReady();
 };
 $("#labFind").onclick = async () => {
   const b = $("#labFind"), r = lab.r; b.disabled = true; $("#labMsg").textContent = "";

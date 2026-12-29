@@ -1169,6 +1169,17 @@ def label_file(uid: int, rid: int, kind: str, w: float = Query(4, ge=1, le=8), h
                     headers={"Content-Disposition": f'attachment; filename="label-{rid}.zpl"'})
 
 
+@app.post("/api/printer/line-up")
+def line_up_labels(body: LabelCfg):
+    """For a new roll: set the label size and find the gaps."""
+    from . import labels
+    try:
+        labels.send(body.printer, labels.line_up(body.w, body.h, body.sideways))
+    except labels.LabelError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"ok": True}
+
+
 @app.post("/api/users/{uid}/release/{rid}/label/print")
 def print_label(uid: int, rid: int, body: LabelPrint):
     from . import labels
@@ -1900,9 +1911,10 @@ def export_set(sid: int):
                              headers={"Content-Disposition": f"attachment; filename=\"set.csv\"; filename*=UTF-8''{quote(s['name'], safe='')}.csv"})
 
 
-# ---------------------------------------------------------------- the Decks tab
-from . import decks  # noqa: E402  (it uses the functions above)
+# ---------------------------------------------------------------- the Decks tab, and printers on a Mac
+from . import decks, printers  # noqa: E402  (it uses the functions above)
 app.include_router(decks.router)
+app.include_router(printers.router)
 
 
 # ---------------------------------------------------------------- frontend

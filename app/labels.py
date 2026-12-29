@@ -328,9 +328,23 @@ def zpl(im, copies=1):
     return (f"^XA^PW{im.width}^LL{im.height}^LH0,0^FO0,0^GFA,{n},{n},{row},{data.hex().upper()}^FS^PQ{copies}^XZ\n").encode()
 
 
+def line_up(w_in, h_in, sideways=False):
+    """Tell the printer the label size and have it find the gaps between labels. It feeds a few blanks and remembers."""
+    w, h = round(w_in * DPI), round(h_in * DPI)
+    if sideways or w > HEAD:
+        w, h = h, w
+    if w > HEAD:
+        raise LabelError(f'Too wide: this printer reaches {HEAD / DPI:.2f}" across.')
+    return f"^XA^MTD^MNY^PW{w}^LL{h}^LH0,0^JUS^XZ\n~JC\n".encode()
+
+
 def send(target, data):
-    """target: a network printer ('192.168.8.50' or '192.168.8.50:9100') or a USB printer on this server ('/dev/usb/lp0')."""
+    """target: a network printer ('192.168.8.50' or '192.168.8.50:9100') or a USB printer on this server ('/dev/usb/lp0'),
+    or one on somebody's Mac ('mac:name')."""
     target = (target or "").strip()
+    if target.startswith("mac:"):
+        from . import printers
+        return printers.submit(target, data)
     if re.fullmatch(r"/dev/usb/lp\d", target):
         try:
             with open(target, "wb", buffering=0) as f:

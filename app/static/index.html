@@ -378,9 +378,11 @@
     </div>
     <div class="labchecks"><label class="check"><input type="checkbox" id="labQr"> QR code to the Discogs page</label>
       <label class="check"><input type="checkbox" id="labSide"> Turn sideways on the roll</label></div>
-    <label>Printer address<input id="labPrinter" autocomplete="off" spellcheck="false" placeholder="192.168.8.50, or /dev/usb/lp0"></label>
-    <p class="hint" style="margin:0">Only for a printer on your network, or plugged into the Record Hole server. Is it plugged into this computer? Use the PDF.</p>
-    <div class="row labgo"><button id="labPdf" class="ghost">Open PDF to print</button><button id="labPrint">Print</button></div>
+    <label>Printer<select id="labWhere"></select></label>
+    <div id="labMac" class="hidden"><p class="hint" style="margin:0 0 8px">Switch the Zebra on, plug it into the Mac, then paste this into Terminal on that Mac. You only do this once: it starts by itself after that.</p>
+      <code id="labCmd" class="cmd"></code> <button id="labCopy" class="ghost sm">Copy</button></div>
+    <label id="labAddr" class="hidden">Printer address<input id="labPrinter" autocomplete="off" spellcheck="false" placeholder="192.168.8.50, or /dev/usb/lp0"></label>
+    <div class="row labgo"><button id="labLine" class="ghost" title="Do this after loading a new roll. It feeds a few blank labels.">New roll: line up</button><button id="labPdf" class="ghost">Open PDF to print</button><button id="labPrint">Print</button></div>
   </div>
 </div>
 
